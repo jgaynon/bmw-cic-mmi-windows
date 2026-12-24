@@ -53,6 +53,10 @@ python cpl/tools/build.py --out D:\cpl-out
 `--out` and `MBEDTLS_DIR` must be on the same drive as the repository: the compiler is given relative paths only, so
 that no directory of your PC gets onto the stick, and Windows has none from one drive to another.
 
+A `libcicplay.so` built on Windows is not identical to one built on macOS or Linux: Monocypher (X25519/Ed25519) is
+compiled without `-finline-functions` there, because the Windows gcc 3.3.5 crashes with it. It is the same code, only
+optimised differently.
+
 ## Supported HmiMain builds
 
 | HmiMain build                             | Date       | DSP image | Status |
