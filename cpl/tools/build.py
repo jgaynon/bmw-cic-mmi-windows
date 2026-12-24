@@ -20,6 +20,7 @@ Requirements:
   * Optional: MFI_DIR (certificate.p7b, identity.pk8; private, left out of the zip),
     DSP_BUILD (default build/dsp at the repo root), STOCK_IMAGE_<image> (optional stock dvd_dm642.bin)
   * Python 3.9+
+  * On Windows: Git for Windows (its bash runs the DSP build); see cpl/README.md
 
 Usage:  python3 cpl/tools/build.py [--out DIR] [--no-blob]    (DIR defaults to cpl/out)
 Result: DIR/usb/                    copy its contents to the root of a FAT32 USB stick:
@@ -65,7 +66,22 @@ def rel(p):
     was given them into the binary: __FILE__ (lwIP's and mbed TLS's asserts, in .rodata, which no strip removes) and
     gcc 3.3's names for anonymous namespaces (_GLOBAL__N_<path>..., some in .dynsym). gcc 3.3.5 has no
     -ffile-prefix-map, so absolute paths would put the build machine's directories on the stick."""
-    return os.path.relpath(p, ROOT)
+    try:
+        return os.path.relpath(p, ROOT)
+    except ValueError:   # Windows: no relative path between two drives
+        raise SystemExit(f'{p} is not on the drive of the repository ({REPO}): --out and MBEDTLS_DIR must be on that '
+                         'drive, because the compiler is only given relative paths') from None
+
+
+def package_version_flags(b, version):
+    """PACKAGE_VERSION as compiler arguments. On Windows, -DPACKAGE_VERSION="x" with quotes does not survive
+    the Windows->Cygwin command line; a generated header pulled in with -include does."""
+    if os.name != 'nt':
+        return ['-DPACKAGE_VERSION="%s"' % version]
+    h = b / 'pkgver' / (version + '.h')
+    h.parent.mkdir(parents=True, exist_ok=True)
+    h.write_bytes(('#define PACKAGE_VERSION "%s"\n' % version).encode())
+    return ['-include', rel(h)]
 
 
 def third_party_sources(lib):
@@ -145,6 +161,37 @@ def fnv1a(data):
     return h
 
 
+def git_bash():
+    """bash of Git for Windows (plain "bash" may be WSL's); elsewhere bash."""
+    if os.name != 'nt':
+        return 'bash'
+    g = shutil.which('git')   # <Git>/cmd, <Git>/bin, <Git>/mingw64/bin or <Git>/ucrt64/bin
+    roots = list(Path(g).resolve().parents) if g else []
+    roots += [Path(os.environ[k]) / d for k, d in (('ProgramFiles', 'Git'), ('ProgramFiles(x86)', 'Git'),
+                                                   ('LOCALAPPDATA', 'Programs/Git')) if os.environ.get(k)]
+    for c in (d / 'bin/bash.exe' for d in roots + [Path('C:/Program Files/Git')]):
+        if c.is_file():
+            return str(c)
+    raise SystemExit('Git for Windows bash not found (needed for com/c64avc/scripts/dsp_build.sh)')
+
+
+def run_dsp_build(image):
+    """Run dsp_build.sh for a DSP image; its exit status. On Windows its output is kept back, and the end of it shown
+    when it fails."""
+    if os.name != 'nt':
+        env = dict(os.environ, BUILD=str(DSP_BUILD), IMAGE=image)
+        return subprocess.run([git_bash(), str(DSP / 'scripts/dsp_build.sh')], cwd=DSP, env=env).returncode
+    env = dict(os.environ, BUILD=str(DSP_BUILD), IMAGE=image, PYTHON=sys.executable)
+    for k in ('BUILD', 'PYTHON', 'TI_CGT', 'STOCK_IMAGE', f'STOCK_IMAGE_{image}', 'RTS_HELPERS'):
+        if env.get(k):
+            env[k] = Path(env[k]).as_posix()
+    r = subprocess.run([git_bash(), (DSP / 'scripts/dsp_build.sh').as_posix()], cwd=DSP, env=env,
+                       capture_output=True, text=True, errors='replace')
+    if r.returncode != 0:
+        print(r.stdout[-4000:], r.stderr[-4000:], sep='\n', flush=True)
+    return r.returncode
+
+
 def h264_blob(image='2356132'):
     """com/c64avc's blob for a DSP image in the file format dspload reads; build it if it is stale."""
     d = 'dsp-c64avc' if image == '2356132' else f'dsp-{image}-c64avc'
@@ -156,9 +203,7 @@ def h264_blob(image='2356132'):
         print(f'== dsp-c64avc ({image}): {blob} is newer than its sources, not rebuilt', flush=True)
     else:
         print(f'== dsp-c64avc ({image}, scripts/dsp_build.sh)', flush=True)
-        env = dict(os.environ, BUILD=str(DSP_BUILD), IMAGE=image)
-        r = subprocess.run(['bash', str(DSP / 'scripts/dsp_build.sh')], cwd=DSP, env=env)
-        if r.returncode != 0:
+        if run_dsp_build(image) != 0:
             raise SystemExit('dsp-c64avc build failed (or use --no-blob for a stick without the H.264 blob)')
     if not blob.exists() or not bmap.exists():
         raise SystemExit(f'H.264 blob missing: {blob} / {bmap} (or use --no-blob)')
@@ -181,17 +226,41 @@ def h264_blob(image='2356132'):
     return struct.pack('<5I', BLOB_FILE_MAGIC, BLOB_FILE_FORMAT, addr, len(data), fnv1a(data)) + data, info
 
 
+def windows_path_marks(d):
+    """Regular expressions (bytes, for lower-case data) of the ways a Windows directory can be written in a binary:
+    C:\\dir (also with doubled backslashes), C:/dir, /cygdrive/c/dir, Git Bash's /c/dir, and each as gcc 3.3 mangles it
+    (every character a symbol cannot have -> _)."""
+    drive, tail = d.drive, d.as_posix()[len(d.drive):]
+    if not tail.strip('/'):   # a drive's root: names nothing
+        return set()
+    forms = [d.as_posix()]
+    if re.fullmatch('[A-Za-z]:', drive):
+        forms += [f'/cygdrive/{drive[0]}{tail}', f'/{drive[0]}{tail}']
+    marks = set()
+    for form in forms:
+        for enc in ('utf-8', 'mbcs'):   # mbcs: the ANSI code page, which the Cygwin tools use
+            raw = form.encode(enc, 'replace').lower()
+            marks.add(rb'[\\/]+'.join(re.escape(part) for part in re.split(b'/+', raw)))
+            # not inside a longer word: a short directory (_d_out) would be found in ordinary names
+            marks.add(rb'(?<![a-z0-9])' + re.escape(re.sub(rb'[^a-z0-9_.$]', b'_', raw)))
+    return marks
+
+
 def check_no_host_paths(usb, out):
     """Stop if a file on the stick names a directory of the build machine (home, the repo, the build output) as text
-    or as gcc 3.3's mangled anonymous-namespace form (/ -> _). The compiler is passed relative paths so none get in."""
-    marks = set()
-    for d in (Path.home(), REPO, out.resolve()):
-        marks |= {str(d).encode(), str(d).replace('/', '_').encode()}
+    or as gcc 3.3's mangled anonymous-namespace form (/ -> _). The compiler is passed relative paths so none get in.
+    On Windows in any case and in each of the forms of windows_path_marks."""
+    dirs = (Path.home(), REPO, out.resolve())
+    if os.name == 'nt':
+        find = re.compile(b'|'.join(sorted(set().union(*map(windows_path_marks, dirs)))))
+        found = lambda data: sorted(set(find.findall(data.lower())))
+    else:
+        marks = sorted({m for d in dirs for m in (str(d).encode(), str(d).replace('/', '_').encode())})
+        found = lambda data: [m for m in marks if m in data]
     bad = []
     for f in sorted(usb.rglob('*')):
         if f.is_file():
-            data = f.read_bytes()
-            bad += [f'{f.relative_to(usb).as_posix()}: {m.decode()}' for m in sorted(marks) if m in data]
+            bad += [f'{f.relative_to(usb).as_posix()}: {m.decode(errors="replace")}' for m in found(f.read_bytes())]
     if bad:
         raise SystemExit('host paths on the stick:\n  ' + '\n  '.join(bad))
 
@@ -334,8 +403,8 @@ def build_libcicplay(t, b, mbedtls):
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2',
                          '-finline-functions', '-finline-limit=2000', '-Wall', '-Wno-unused-function',
                          '-DLC_ONLY_DECODER', '-DELD_DEC', '-DDISABLE_SBR', '-DHAVE_INTTYPES_H=1', '-DHAVE_STRING_H=1',
-                         '-DNDEBUG', '-DPACKAGE_VERSION="2.11.4"', '-I' + rel(faad / 'include'),
-                         '-I' + rel(faad / 'libfaad'), '-I' + rel(SRC / 'cic')],
+                         '-DNDEBUG'] + package_version_flags(b, '2.11.4')
+                        + ['-I' + rel(faad / 'include'), '-I' + rel(faad / 'libfaad'), '-I' + rel(SRC / 'cic')],
                         deps=sorted((faad / 'libfaad').glob('*.h')) + [SRC / 'cic/aac_fb.h', SRC / 'cic/aac_spectrum.h'])
     # libopus (decoder and encoder, mono voice) in fixed point: deterministic and byte-for-byte
     # reproducible against a host build. The float build takes more stack and heap and has no exact
@@ -349,8 +418,9 @@ def build_libcicplay(t, b, mbedtls):
         opus_srcs += sorted((opus / d).glob('*.c'))
     objs += compile_all(t, opus_srcs, b / 'obj/opus',
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2', '-Wall', '-DOPUS_BUILD',
-                         '-DFIXED_POINT', '-DDISABLE_FLOAT_API', '-DVAR_ARRAYS', '-DHAVE_LRINTF',
-                         '-DPACKAGE_VERSION="1.5.2"', '-DOPUS_SH4_ASM']
+                         '-DFIXED_POINT', '-DDISABLE_FLOAT_API', '-DVAR_ARRAYS', '-DHAVE_LRINTF']
+                        + package_version_flags(b, '1.5.2')
+                        + ['-DOPUS_SH4_ASM']
                         + ['-I' + rel(opus / d) for d in ('', 'include', 'celt', 'silk', 'silk/fixed')])
     objs += compile_all(t, [opus / 'celt/sh4/celt_sh4.S', opus / 'silk/sh4/silk_sh4.S'], b / 'obj/opus',
                         ['-m4', '-ml', '-fPIC'])
@@ -363,8 +433,10 @@ def build_libcicplay(t, b, mbedtls):
     # through ap_chacha_aead.c and the hand-written SH4 assembly kernels below
     # (ap_chacha_sh4.h); monocypher stays for X25519/Ed25519 and keeps
     # -finline-functions -fomit-frame-pointer so gcc 3.3.5 inlines its helpers.
-    fast_srcs = {SRC / 'airplay/ap_crypto.c', SRC / 'airplay/ap_chacha_aead.c',
-                 ROOT / 'third_party/monocypher/src/monocypher.c'}
+    # Windows only: without -finline-functions (the rest stays), with which the
+    # Windows gcc 3.3.5 stops with an internal error in blake2b_compress.
+    monocypher = ROOT / 'third_party/monocypher/src/monocypher.c'
+    fast_srcs = {SRC / 'airplay/ap_crypto.c', SRC / 'airplay/ap_chacha_aead.c', monocypher}
     lib_srcs = []
     for d in ('common', 'mfi', 'iap2', 'airplay', 'wired', 'net', 'bt', 'wireless', 'cic'):
         lib_srcs += sorted((SRC / d).glob('*.c'))
@@ -372,7 +444,9 @@ def build_libcicplay(t, b, mbedtls):
     objs += compile_all(t, [f for f in lib_srcs if f not in fast_srcs], b / 'obj/cicplay', lib_flags)
     # playfair (FairPlay v3, screen mirroring) reads its byte buffers through uint32_t pointers: no strict aliasing.
     objs += compile_all(t, third_party_sources('playfair'), b / 'obj/playfair', lib_flags + ['-fno-strict-aliasing'])
-    objs += compile_all(t, sorted(fast_srcs), b / 'obj/cicplay', fast_flags)
+    objs += compile_all(t, sorted(fast_srcs - {monocypher}), b / 'obj/cicplay', fast_flags)
+    objs += compile_all(t, [monocypher], b / 'obj/cicplay',
+                        [f for f in fast_flags if not (os.name == 'nt' and f == '-finline-functions')])
     # Hand-written SH4 ChaCha20 / Poly1305 kernels (leaf functions, PIC), verified
     # against RFC 8439 and carry/alignment vectors in the SH4 ISA interpreter.
     asm_srcs = [SRC / 'airplay/ap_chacha20_sh4.S', SRC / 'airplay/ap_poly1305_sh4.S']

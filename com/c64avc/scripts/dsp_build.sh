@@ -6,6 +6,7 @@
 # TI_CGT: the C6000 code generation tools 7.4.24 (bin/cl6x ...). RTS_HELPERS: the compiler helpers library;
 # without it, $BUILD/rts_helpers.lib is made from the CGT's lib/rts6400.lib (only the helpers: any libc or
 # start-up reference then fails to link). BUILD: the output directory (default build/ in com/c64avc).
+# PYTHON: the Python 3 interpreter (default python3).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${BUILD:-$ROOT/build}
@@ -99,7 +100,7 @@ sed "s/origin = 0x819f30e0, length = 0x004ccf20/origin = $ORG, length = $(printf
 END=$("$T/bin/nm6x" "$O/blob.out" | awk '$3=="_blob_end"{print $1}')
 LEN=$(( 0x$END - ORG ))
 echo "c64avc blob $ORG..0x$END = $LEN bytes"
-python3 -I "$ROOT/scripts/wordswap.py" "$O/blob.bin" "$O/blob_be.bin" "$LEN"
+"${PYTHON:-python3}" -I "$ROOT/scripts/wordswap.py" "$O/blob.bin" "$O/blob_be.bin" "$LEN"
 ls -l "$O/blob.out" "$O/blob.bin" "$O/blob_be.bin"
 # the facts the image patch needs (checked against the stock image when it is there)
-python3 -I "$ROOT/scripts/blob_patch.py" --image "$IMAGE" "$O" ${STOCK:+"$STOCK"}
+"${PYTHON:-python3}" -I "$ROOT/scripts/blob_patch.py" --image "$IMAGE" "$O" ${STOCK:+"$STOCK"}

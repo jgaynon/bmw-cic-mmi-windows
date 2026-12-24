@@ -35,6 +35,24 @@ The stick is `out/usb/` (copy its contents to the root of a FAT32 stick); `out/c
 without the MFi identity, and `out/cic_cpl-recovery.zip` is a stick that uninstalls CarPlay. `--no-blob` builds
 without the DSP decoder blobs (the TI tools are then not needed).
 
+`cpl/out/usb/` installs CarPlay as soon as it is plugged in. For a CarPlay-only stick with the on-screen menu, see
+[`com/instmenu`](../com/instmenu/README.md#building-a-carplay-only-menu-stick).
+
+### On Windows
+
+The same command works with a Windows Python 3.9+ (`python` or `py -3` for `python3`), with the Windows versions of the
+QNX and TI tools above, and with [Git for Windows](https://git-scm.com/download/win): its bash runs the DSP build (not
+needed with `--no-blob`). In PowerShell:
+
+```powershell
+$env:QNX_HOST = 'D:\qnx630\host\win32\x86'; $env:QNX_TARGET = 'D:\qnx630\target\qnx6'
+$env:TI_CGT = 'D:\c6000_7.4.24'; $env:ICONS_DIR = 'D:\icons'; $env:MFI_DIR = 'D:\mfi'
+python cpl/tools/build.py --out D:\cpl-out
+```
+
+`--out` and `MBEDTLS_DIR` must be on the same drive as the repository: the compiler is given relative paths only, so
+that no directory of your PC gets onto the stick, and Windows has none from one drive to another.
+
 ## Supported HmiMain builds
 
 | HmiMain build                             | Date       | DSP image | Status |
