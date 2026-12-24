@@ -65,4 +65,34 @@ Android Auto's installer looks for its files in fixed paths. `INSTALL.TXT` then 
 Reports on the stick: `INSTALL.TXT` (the menu's launcher and uninstall), `INSTMENU.TXT` (the menu), `CPLINSTALL.TXT` and
 `AAINSTALL.TXT` (each plugin's installer).
 
+## Building a CarPlay-only menu stick
+
+The scripts in `tools/` make a menu stick that carries **CarPlay only**: Android Auto is not on it, and the menu does
+not offer to install it. From the repository's root, with `QNX_HOST` / `QNX_TARGET` set as for CarPlay's build
+(`cpl/README.md`, also for Windows):
+
+```bash
+python3 cpl/tools/build.py                           # the CarPlay payload: cpl/out/usb/
+python3 com/instmenu/tools/build_instmenu.py         # the menu: out/instmenu/instmenu
+python3 com/instmenu/tools/stage_menu_stick.py       # the stick: out/menu-usb/
+```
+
+Then copy the contents of `out/menu-usb/` to the root of a FAT32 stick. On Windows, `build_instmenu.py --out` must be
+on the repository's drive.
+
+`stage_menu_stick.py` takes:
+
+- `--cpl-usb DIR`, `--instmenu FILE`: a payload and a menu built elsewhere. Both must be of the source tree's
+  `CPL_VERSION` (the payload's `VERSION`, and `instmenu.version` beside the menu if it is there).
+- `--out DIR`: the staging directory, whose whole contents are replaced. Not the stick itself: the root of a drive is
+  refused, and so is a directory that overlaps the inputs or the sources.
+- `--force`: needed when the staging directory is not empty, also to stage again. **Everything in it is deleted**, once
+  the new stick is complete.
+- `--mfi DIR`: take `certificate.p7b` and `identity.pk8` (nothing else) from there instead of the payload's `MFI/`.
+  They are private: do not publish a stick that has them.
+- `--drive 0|1`: the drive side, `0` LHD or `1` RHD (`CPLSET/drive.txt`).
+- `--autostart on|off`: Auto-open; `on` removes `CPLSET/autostart.off`, `off` writes it.
+
+Without `--drive` and `--autostart` these settings stay as in the payload.
+
 Licence: PolyForm Noncommercial 1.0.0 (`LICENSE.md`, `NOTICE.md`).
