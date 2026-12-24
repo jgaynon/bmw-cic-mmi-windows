@@ -11,7 +11,7 @@
 # UN_REBOOT    a file: created as soon as something was removed; the launcher then restarts the CIC.
 # Exit 0: removed, or nothing there. 2: usage. 85: the flash could not be made writable. 86: files left.
 # Output: the launcher's INSTALL.TXT. The CIC has no rmdir: directories go with rm -R.
-USB=/fs/usb0
+USB=${INST_STICK:-/fs/usb0}
 FLASH=/mnt/EFS_RO
 case "$1" in
 cpl) NAME=CARPLAY SUB=CPL HDD=/mnt/hbdebug/cpl ;;

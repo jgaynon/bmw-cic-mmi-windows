@@ -1,5 +1,5 @@
 #!/bin/ksh
-# CarPlay (CPPlugin) recovery / uninstall script for the BMW CIC HIGH (encoded as /fs/usb0/copie_scr.sh).
+# CarPlay (CPPlugin) recovery / uninstall script for the BMW CIC HIGH (encoded as the stick's copie_scr.sh).
 #
 # Removes CarPlay from the CIC:
 #   flash /mnt/EFS_RO/Hmi/data/ro/Plugins/CPL
@@ -12,7 +12,14 @@
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
-USB=/fs/usb0
+# The stick: /fs/usb0. A CIC where the media side never links it has the stick only where vdev-medialaunch mounts it,
+# /mnt/umass*: then the first USB mount with copie_scr.sh. Not $0's folder: the CIC runs a decoded copy from
+# /HBpersistence, which has a copie_scr.sh too.
+USB=
+for C in /fs/usb0 /fs/usb[1-9] /mnt/umass*; do
+    [ -f "$C/copie_scr.sh" ] && USB=$C && break
+done
+[ -n "$USB" ] || exit 0
 LOG="$USB/CPLRECOVERY.TXT"
 PLUG=/mnt/EFS_RO/Hmi/data/ro/Plugins
 CTARGET="$PLUG/CPL"

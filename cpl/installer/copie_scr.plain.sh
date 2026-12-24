@@ -1,25 +1,31 @@
 #!/bin/ksh
-# CarPlay (CPPlugin) installer for the BMW CIC HIGH (encoded as /fs/usb0/copie_scr.sh).
+# CarPlay (CPPlugin) installer for the BMW CIC HIGH (encoded as the stick's copie_scr.sh).
 #
 #  1. Copies dspload from the stick to /tmp: the helper for byte compares, the DSP image and the reboot.
 #  2. CPL/install.sh: logs to the stick, CarPlay's files, its settings.
 #  3. Reboots the CIC only if something changed (so it never loops).
 # Its report goes to the stick only: CPLINSTALL.TXT.
 #
-# Run by the install-menu stick (com/instmenu) as a plain script, with two settings the CarPlay stick never sets:
+# Run by the install-menu stick (com/instmenu) as a plain script, with settings the CarPlay stick never sets:
 #   CPL_PROGRESS      a file: each step writes "<pct> <text>" (or "ERR <text>") to it for the menu's progress bar.
 #   CPL_DEFER_REBOOT  a file: when something changed, it is created and the CIC is not rebooted (the menu reboots
 #                     once, after the other plugin). Exit 86 when the install stopped on an error.
 #   CPL_SKIP_LOGS     set: the logs are not collected (the menu has done it).
+#   INST_STICK        where the menu found the stick.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
-USB=/fs/usb0
+# The stick: the install menu's (INST_STICK), else /fs/usb0. A CIC where the media side never links /fs/usb0 has the
+# stick only where vdev-medialaunch mounts it, /mnt/umass*: then the first USB mount with CPL.
+USB=
+for C in "$INST_STICK" /fs/usb0 /fs/usb[1-9] /mnt/umass*; do
+    [ -n "$C" ] && [ -d "$C/CPL" ] && USB=$C && break
+done
+[ -n "$USB" ] || exit 0
 PAY="$USB/CPL"
 LOG="$USB/CPLINSTALL.TXT"
 PLUG=/mnt/EFS_RO/Hmi/data/ro/Plugins
 V=/tmp/cpl_dspload
-[ -d "$PAY" ] || exit 0
 VER=
 [ -f "$USB/VERSION" ] && read VER <"$USB/VERSION"
 echo "CarPlay installer ${VER:-(no VERSION on the stick)}" >"$LOG" || exit 80

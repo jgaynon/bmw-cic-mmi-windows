@@ -550,7 +550,13 @@ static int ctl_xfer(struct usbd_pipe *ctl, pthread_mutex_t *lk, uint8_t rtype, u
 
 /* ---- 0bda:1a2b CD-ROM BOT SCSI eject ---- */
 
-static void eject_cdrom(const usbd_device_instance_t *inst)
+static int attach_wait(usbd_device_instance_t *in, const char *what, int64_t deadline_ms, int (*cancelled)(void),
+                       struct usbd_device **dev);
+
+/* vdev-medialaunch holds a new 0bda:1a2b for a moment, as it does each interface (see attach_wait), and about 2 s
+ * after it appears starts devb-umass for it (#151). devb-umass keeps it until it is unplugged or a bulk reset fails,
+ * so waiting out EBUSY only helps against vdev-medialaunch. */
+static void eject_cdrom(const usbd_device_instance_t *inst, int64_t deadline_ms, int (*cancelled)(void))
 {
     struct usbd_device *dev = NULL;
     usbd_device_instance_t tmp = *inst;
@@ -558,11 +564,14 @@ static void eject_cdrom(const usbd_device_instance_t *inst)
     usbd_descriptors_t *d;
     struct rtl_pipe *in = NULL, *out = NULL;
 
-    pthread_mutex_lock(&g_conn_lock);
-    int rc = g_conn ? usbd_attach(g_conn, &tmp, 0, &dev) : ESRCH;
-    pthread_mutex_unlock(&g_conn_lock);
-    if (rc != EOK || !dev)
+    int rc = attach_wait(&tmp, "CD-ROM", deadline_ms, cancelled, &dev);
+    if (rc != EOK) {
+        if (rc == EBUSY && !(cancelled && cancelled()))
+            LOGE(TAG, "RTL8821CU stays in 0bda:1a2b CD-ROM mode: another io-usb client has it, likely the CIC's "
+                      "devb-umass (it lets go after a failed bulk reset; plugging the dongle in again helps only if "
+                      "the plugin gets to it within about 2 s)");
         return;
+    }
 
     if (usbd_interface_descriptor(dev, (_uint8)inst->config, (_uint8)inst->iface, 0, &inode)) {
         for (int i = 0; (d = usbd_parse_descriptors(dev, inode, USB_DESC_ENDPOINT, i, &enode)); i++) {
@@ -808,7 +817,7 @@ static int attach_wait(usbd_device_instance_t *in, const char *what, int64_t dea
 struct cp_rtl_qnx *cp_rtl_qnx_open(int64_t deadline_ms, int (*cancelled)(void),
                                    struct rtl_usb **wlan_out, struct bt_hci_usb **bt_out)
 {
-    usbd_device_instance_t wlan_in, bt_in, cdrom_in;
+    usbd_device_instance_t wlan_in, bt_in, cdrom_in, ejected_in;
     int has_wlan = 0, has_bt = 0, has_cdrom = 0, ejected = 0;
     int64_t wlan_since = 0;
 
@@ -851,10 +860,13 @@ struct cp_rtl_qnx *cp_rtl_qnx_open(int64_t deadline_ms, int (*cancelled)(void),
         }
         pthread_mutex_unlock(&g_mx);
 
-        if (has_cdrom && !ejected) {
-            eject_cdrom(&cdrom_in);
+        /* Once per CD-ROM instance: a dongle plugged in again during the open gets its own eject. */
+        if (has_cdrom && (!ejected || !same_dev(&cdrom_in, &ejected_in))) {
+            eject_cdrom(&cdrom_in, deadline_ms, cancelled);
             ejected = 1;
-            sleep_ms(500);
+            ejected_in = cdrom_in;
+            if (!(cancelled && cancelled()))
+                sleep_ms(500);
             continue;
         }
         if (has_wlan && has_bt && bt_in.iface == 0)

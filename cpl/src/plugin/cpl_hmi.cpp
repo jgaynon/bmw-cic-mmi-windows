@@ -662,12 +662,15 @@ static void key_event(int focus, const unsigned* values, unsigned valid) {
  * Emitted by CAbstractContainer::onContainerVisible on both B1009 (1-byte Parcel) and B1107 (Map Variant 19),
  * and NOT withheld on B1107 while videoBuildUp is blocked (unlike event 1 focus). */
 static void visible_event(int vis) {
+    static int shown;
     if (g_logs) clog_val("page 410 visible (-1 not known)", vis);
     if (vis < 0) return;
+    int hidden_now = shown && !vis;   /* a real leave, however soon after the picture came */
+    shown = vis;
     if (!vis) { tilt_release("page hidden"); tui_keys_release("page hidden"); }
     if (cam_page_event(vis, 1)) return;
     if (g_live_disp) {
-        if (!vis && (unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
+        if (!vis && (hidden_now || (unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL)) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
         return;
     }
     if (vis && g_focus_left && g_cp_polling) {
@@ -3041,6 +3044,8 @@ static int do_connect(void* app, int automatic) {
         /* As AAPlugin: also ask for the display here, in case the poll thread's request
            was dropped while the previous close was still running. */
         if (!g_live_disp && g_aux && g_cp_video && g_cp_video()) auto_request(1);   /* not before auxsrc's result */
+        /* Left less than a second ago: the poll thread has not seen it, so nothing hides the picture or shows it again. */
+        else if (g_live_disp && !g_cam) { clog("back before the picture was hidden -> open the page"); cam_event(app, EVENT_OPEN_CP); }
         return 0;
     }
     if (close_retry(app)) {

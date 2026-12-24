@@ -1,5 +1,5 @@
 #!/bin/ksh
-# Install menu for the BMW CIC HIGH (encoded as /fs/usb0/copie_scr.sh): one stick carrying CarPlay and Android Auto.
+# Install menu for the BMW CIC HIGH (encoded as the stick's copie_scr.sh): one stick carrying CarPlay and Android Auto.
 # The driver chooses on the CIC's screen, with the iDrive knob, what to install or uninstall (INSTMENU/instmenu).
 #
 #  1. Starts the menu and waits for the choice (/tmp/inst_choice): both, cpl, aa, uncpl, unaa, cancel, or none
@@ -17,7 +17,16 @@
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
-USB=/fs/usb0
+# The stick: /fs/usb0, which the media side (mme-update) links to the stick's mount. A CIC where that link never comes
+# has the stick only where vdev-medialaunch mounts it, /mnt/umass*: then the first USB mount with INSTMENU. ($0 is no
+# help: the CIC runs a decoded copy from /HBpersistence.) The menu and the installers get it in INST_STICK.
+USB=
+for C in /fs/usb0 /fs/usb[1-9] /mnt/umass*; do
+    [ -d "$C/INSTMENU" ] && USB=$C && break
+done
+[ -n "$USB" ] || exit 0
+INST_STICK=$USB
+export INST_STICK
 DIR="$USB/INSTMENU"
 M=/tmp/instmenu
 CHOICE=/tmp/inst_choice
@@ -25,7 +34,6 @@ PR=/tmp/inst_progress
 RB=/tmp/inst_reboot
 LS=/tmp/inst_logs
 LOG="$USB/INSTALL.TXT"
-[ -d "$DIR" ] || exit 0
 echo "Install menu @VERSION@" >"$LOG" || exit 80
 exec >>"$LOG" 2>&1
 date 2>/dev/null
@@ -36,7 +44,10 @@ flush() {
 
 HAVE=
 [ -f "$DIR/cpl.sh" ] && [ -d "$USB/CPL" ] && HAVE="$HAVE cpl"
-[ -f "$DIR/aa.sh" ] && [ -d "$USB/AAP" ] && HAVE="$HAVE aa"
+# Android Auto's own installer (aa.sh, as it is) looks for its payload in /fs/usb0 and a few fixed paths only.
+if [ -f "$DIR/aa.sh" ] && [ -d "$USB/AAP" ]; then
+    if [ "$USB" = /fs/usb0 ]; then HAVE="$HAVE aa"; else echo "AA_NOT_OFFERED (its installer needs /fs/usb0)"; fi
+fi
 echo "ON_STICK$HAVE"
 [ -n "$HAVE" ] || {
     echo NOTHING_ON_STICK

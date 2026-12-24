@@ -59,6 +59,9 @@ sticks.
 Copy the install stick's files to the root of a FAT32 stick. Plug it into the glove box USB port after the CIC has
 fully started.
 
+On a CIC that never links the stick to `/fs/usb0` (it is then only under `/mnt/umass*`), the menu offers CarPlay only:
+Android Auto's installer looks for its files in fixed paths. `INSTALL.TXT` then says `AA_NOT_OFFERED`.
+
 Reports on the stick: `INSTALL.TXT` (the menu's launcher and uninstall), `INSTMENU.TXT` (the menu), `CPLINSTALL.TXT` and
 `AAINSTALL.TXT` (each plugin's installer).
 
