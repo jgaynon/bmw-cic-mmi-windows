@@ -4365,7 +4365,9 @@ static void src_back_job() {
  * so both parts are hooked; the hooks log their first calls and call the methods themselves, never a thunk: a thunk
  * finds its method through r12, which must hold HmiMain's GOT, and here holds ours. With popups.on the base class's load runs (pictures not
  * loaded); in full screen its paint does too, and the four pictures are set to alpha 0 (again after each alpha call).
- * In full screen HmiMain hands MENU to the page too, so it does what buttons.txt says. */
+ * In full screen HmiMain hands MENU to the page too, so it does what buttons.txt says.
+ * Older CIC_L6_1009 (B1009) HmiMain has no CPeerL6ToolTUIBackground: its terminalUI background is the plain
+ * CPeerL6ToolBackground with no side-panel pictures, so full screen is asked for there without any hook. */
 enum { FS_PAGE = 410, TUI_PROP_FULLSCREEN = 13, FS_SIZE_SLOT = 25, FS_BMP_ALPHA = 9, FS_TOP2 = 61 };
 enum { FS_LAYOUT, FS_FREE, FS_LOAD, FS_ALPHA, FS_PAINT, FS_SLOTS };
 /* [0] the primary part, [1] the second base's; from the vtable symbol (offset-to-top and typeinfo first) */
@@ -4373,7 +4375,7 @@ static const int kFsSlot[2][FS_SLOTS] = {{26, 27, 28, 31, 42}, {117, 118, 119, 1
 static const int kFsSame[2][FS_SLOTS][2] = {{{23, 29}, {23, 29}, {23, 29}, {30, 32}, {41, 44}},
                                             {{116, 120}, {116, 120}, {116, 120}, {100, 102}, {71, 73}}};   /* the base's too */
 static const char* const kFsName[FS_SLOTS] = {"layout", "free", "load", "alpha", "paint"};
-struct FsState { int on; int looked; unsigned long* vt; long top2; unsigned long orig[2][FS_SLOTS];
+struct FsState { int on; int looked; int plain; unsigned long* vt; long top2; unsigned long orig[2][FS_SLOTS];
                  unsigned long base[FS_SLOTS]; int calls[FS_SLOTS]; unsigned long bmp_vptr; void* hidden; int pic_logs; };
 static FsState g_fs;
 typedef void (*ParcelFromBool)(void*, bool);
@@ -4385,7 +4387,7 @@ typedef void (*BmpAlphaFn)(void*, unsigned);
 static ParcelFromBool g_fs_parcel;
 static ParcelDtor g_fs_parcel_dtor;
 static SetPropertyFn g_fs_set;
-static int fs_hooked() { return g_fs.vt != 0; }
+static int fs_hooked() { return g_fs.vt != 0 || g_fs.plain; }
 static void fs_pic_log(const char* what, void* self, int v) {
     if (g_fs.pic_logs >= 12) return;
     g_fs.pic_logs++;
@@ -4395,7 +4397,7 @@ static void fs_pic_log(const char* what, void* self, int v) {
 }
 /* The four pictures are the last four CGfxBitmap members, evenly spaced, inside the object's size (slot 25). */
 static int fs_pictures(void* self, unsigned char** out) {
-    if (!g_fs.bmp_vptr || !fs_hooked() || !self) return 0;
+    if (!g_fs.bmp_vptr || !g_fs.vt || !self) return 0;
     int size = ((PeerSizeFn)g_fs.vt[FS_SIZE_SLOT])(self);
     if (size < 0x400 || size > 0x4000) { fs_pic_log("object size refused", self, size); return 0; }
     const unsigned long* w = (const unsigned long*)self;
@@ -4481,6 +4483,22 @@ static unsigned long fs_thunk_target(unsigned long t, long top, unsigned long go
     unsigned long a = t + 2;
     return got + *(const unsigned long*)((a & ~3UL) + 4 + (h[1] & 0xff) * 4);
 }
+/* B1009 HmiMain predates CPeerL6ToolTUIBackground: its terminalUI background is the older CPeerL6ToolBackground, a
+ * CPeerL6TableBackground with no side-panel pictures, so full screen draws none and there is nothing to hook. Check
+ * both the build profile and that old class's vtable before going without hooks. */
+static int fs_b1009_bg(unsigned long* base, void* self) {
+    static const char kBuild[] = "B1009-500-";
+    const IbaProfile* p = iba_profile_select();
+    if (!p || !base) return 0;
+    for (int i = 0; kBuild[i]; ++i)
+        if (p->name[i] != kBuild[i]) return 0;
+    unsigned long* tab = (unsigned long*)dlsym(self, "_ZTV22CPeerL6TableBackground");
+    if (!tab || base[1] != base[61] || (long)base[60] != -36) return 0;   /* typeinfo same; second base at +0x24 */
+    static const int k[] = {26, 27, 28, 31, 42};   /* layout, free, load, alpha, paint: the table background's */
+    for (int i = 0; i < 5; ++i)
+        if (!tui_code_ptr(base[k[i]]) || base[k[i]] != tab[k[i]]) return 0;
+    return 1;
+}
 /* Called at bind, before page 410 is first shown in this session. */
 static void fs_lookup() {
     g_fs.looked = 1;
@@ -4498,7 +4516,16 @@ static void fs_lookup() {
     unsigned long* bmp = (unsigned long*)dlsym(self, "_ZTV10CGfxBitmap");
     if (bmp && tui_code_ptr(bmp[2 + FS_BMP_ALPHA])) g_fs.bmp_vptr = (unsigned long)(bmp + 2);   /* objects point 8 in */
     else clog("popups.on: CGfxBitmap's vtable not found: pictures not made transparent");
-    int ok = tui && base;
+    if (!tui) {
+        if (fs_b1009_bg(base, self)) {
+            g_fs.plain = 1;
+            clog("popups.on: B1009 has no TUI side-panel background: full screen needs no hook");
+            return;
+        }
+        clog("popups.on: the TUI background's vtable is not as expected: no popups over CarPlay");
+        return;
+    }
+    int ok = base != 0;
     long top2 = ok ? (long)tui[FS_TOP2] : 0;
     ok = ok && top2 == (long)base[FS_TOP2] && top2 >= -128 && top2 < 0;
     for (int part = 0; ok && part < 2; ++part)
@@ -4532,7 +4559,7 @@ static int popups_on() {
     return fs_hooked();
 }
 static void fs_unhook() {
-    if (!fs_hooked()) return;
+    if (!g_fs.vt) return;
     for (int part = 0; part < 2; ++part)
         for (int i = 0; i < FS_SLOTS; ++i)
             if (g_fs.vt[kFsSlot[part][i]] == kFsHook[part][i]) g_fs.vt[kFsSlot[part][i]] = g_fs.orig[part][i];

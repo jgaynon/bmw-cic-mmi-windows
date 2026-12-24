@@ -158,7 +158,9 @@ CarPlay session is on screen:
   hooked; before writing, the plugin checks every entry and the thunks' targets. If one does not match, it hooks
   nothing, and CarPlay runs as without `popups.on` (`no popups over CarPlay` in plugin.log). Tried in a car on
   B1107-501-1121A and B1107-501-1123L; the layout is the same in B1107-501-1123C, B1107-501-1123S, B1203-490-1135A and
-  B1203-490-1215A.
+  B1203-490-1215A. The CIC_L6_1009 builds (`B1009-500-...`) have no `CPeerL6ToolTUIBackground`: their terminalUI
+  background is the older `CPeerL6ToolBackground`, which has no side-panel pictures, so full screen is asked for
+  without a hook there once the build profile and that class's vtable have been checked. Not tried in a car yet.
 - MENU then reaches the page too and does what `buttons.txt` says (default `home`); `option` (`cic_home`) leaves.
 
 Off, none of this runs and nothing of HmiMain is hooked.
