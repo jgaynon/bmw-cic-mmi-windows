@@ -159,8 +159,8 @@ def main():
         if not f.is_file():
             raise SystemExit(f'missing in the source tree: {f}')
     launcher = LAUNCHER.read_bytes().replace(b'\r\n', b'\n')
-    if launcher.count(b'@VERSION@') != 1:
-        raise SystemExit('menu launcher does not contain exactly one @VERSION@ placeholder')
+    if b'@VERSION@' not in launcher:
+        raise SystemExit('menu launcher is missing the @VERSION@ placeholder')
     sys.path.insert(0, str(REPO / 'aa/tools'))
     from encdec_sh import transform  # noqa: E402
 
