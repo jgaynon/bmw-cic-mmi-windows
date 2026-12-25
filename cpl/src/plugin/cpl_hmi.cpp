@@ -4587,10 +4587,11 @@ static void src_back_job() {
  * finds its method through r12, which must hold HmiMain's GOT, and here holds ours. With popups.on the base class's load runs (pictures not
  * loaded); in full screen its paint does too, and the four pictures are set to alpha 0 (again after each alpha call).
  * In full screen HmiMain hands MENU to the page too, so it does what buttons.txt says.
- * B1103 has the class with one virtual less before all of these: every entry is one word lower (fs_lookup). Older
- * CIC_L6_1009 (B1009) HmiMain has no CPeerL6ToolTUIBackground: its terminalUI background is the plain
- * CPeerL6ToolBackground with no side-panel pictures, so full screen is asked for there without any hook once the
- * build profile and that class's vtable have been checked. Other older builds do not have it and are not hooked. */
+ * B1103 has the class with one virtual less before all of these: every entry is one word lower (fs_lookup). Where
+ * HmiMain has no CPeerL6ToolTUIBackground (CIC_L6_1009 / B1009 and older), its terminalUI background is the plain
+ * CPeerL6ToolBackground with no side-panel pictures: full screen is asked for there without any hook. On B1009 the
+ * build profile and that class's vtable are still checked before going without hooks; other older builds use the
+ * same no-panel path. */
 enum { FS_PAGE = 410, TUI_PROP_FULLSCREEN = 13, FS_SIZE_SLOT = 25, FS_BMP_ALPHA = 9, FS_TOP2 = 61 };
 enum { FS_LAYOUT, FS_FREE, FS_LOAD, FS_ALPHA, FS_PAINT, FS_SLOTS };
 /* [0] the primary part, [1] the second base's; from the vtable symbol (offset-to-top and typeinfo first) */
@@ -4706,21 +4707,27 @@ static unsigned long fs_thunk_target(unsigned long t, long top, unsigned long go
     unsigned long a = t + 2;
     return got + *(const unsigned long*)((a & ~3UL) + 4 + (h[1] & 0xff) * 4);
 }
-/* B1009 HmiMain predates CPeerL6ToolTUIBackground: its terminalUI background is the older CPeerL6ToolBackground, a
- * CPeerL6TableBackground with no side-panel pictures, so full screen draws none and there is nothing to hook. Check
- * both the build profile and that old class's vtable before going without hooks. */
-static int fs_b1009_bg(unsigned long* base, void* self) {
+static int fs_b1009_profile() {
     static const char kBuild[] = "B1009-500-";
     const IbaProfile* p = iba_profile_select();
-    if (!p || !base) return 0;
+    if (!p || !p->name) return 0;
     for (int i = 0; kBuild[i]; ++i)
         if (p->name[i] != kBuild[i]) return 0;
+    return 1;
+}
+/* B1009 HmiMain predates CPeerL6ToolTUIBackground: its terminalUI background is the older CPeerL6ToolBackground, a
+ * CPeerL6TableBackground with no side-panel pictures, so full screen draws none and there is nothing to hook. Check
+ * both the build profile and that old class's vtable before going without hooks. B1009's entries are one word lower
+ * than B1107's: the object size is 24, layout 25, free 26, load 27, alpha 30 and paint 41, and paint plus the other
+ * checked entries match CPeerL6TableBackground. */
+static int fs_b1009_bg(unsigned long* base, void* self) {
+    if (!base) return 0;
     unsigned long* tab = (unsigned long*)dlsym(self, "_ZTV22CPeerL6TableBackground");
     if (!tab || base[1] != base[61] || (long)base[60] != -36) return 0;   /* typeinfo same; second base at +0x24 */
-    static const int k[] = {26, 27, 28, 31, 42};   /* layout, free, load, alpha, paint: the table background's */
-    for (int i = 0; i < 5; ++i)
+    static const int k[] = {26, 27, 30, 41};   /* free, load, alpha, paint: the table background's */
+    for (int i = 0; i < 4; ++i)
         if (!tui_code_ptr(base[k[i]]) || base[k[i]] != tab[k[i]]) return 0;
-    return 1;
+    return tui_code_ptr(base[25]);             /* layout: B1009's own method, still code */
 }
 /* Called at bind, before page 410 is first shown in this session. */
 static void fs_lookup() {
@@ -4738,11 +4745,16 @@ static void fs_lookup() {
     unsigned long* base = (unsigned long*)dlsym(self, "_ZTV21CPeerL6ToolBackground");
     unsigned long* bmp = (unsigned long*)dlsym(self, "_ZTV10CGfxBitmap");
     if (!tui) {
-        if (fs_b1009_bg(base, self)) {
+        if (fs_b1009_profile()) {
+            if (!fs_b1009_bg(base, self)) {
+                clog("popups.on: the B1009 background class's vtable is not as expected: no popups over CarPlay");
+                return;
+            }
             g_fs.plain = 1;
             clog("popups.on: B1009 has no TUI side-panel background: full screen needs no hook");
             return;
         }
+        g_fs.plain = 1;
         clog("popups.on: no TUI background class in this HmiMain (B1009 and older): no side panels to hide");
         return;
     }
@@ -4778,18 +4790,22 @@ static void fs_lookup() {
     n = put_str(t, n, " paint="); n = put_hex(t, n, g_fs.orig[0][FS_PAINT]); n = put_str(t, n, " paint via +0x24=");
     n = put_hex(t, n, g_fs.orig[1][FS_PAINT]); t[n] = 0; clog(t);
 }
-/* The switch counts only with the hooks: full screen without them draws the stock TUI's side panels over CarPlay. */
+/* The switch counts when the TUI background was hooked, or when this HmiMain has no such class (no side panels to
+ * hide). Where the class exists but its vtable is not as expected, full screen is not asked for. */
 static int popups_on() {
     if (!file_exists(CPL_POPUPS_ON)) return 0;
     if (!g_fs.looked) fs_lookup();
     return fs_hooked();
 }
 static void fs_unhook() {
-    if (!g_fs.vt) return;
-    for (int part = 0; part < 2; ++part)
-        for (int i = 0; i < FS_SLOTS; ++i)
-            if (g_fs.vt[kFsSlot[part][i]] == kFsHook[part][i]) g_fs.vt[kFsSlot[part][i]] = g_fs.orig[part][i];
-    g_fs.vt = 0;
+    if (g_fs.vt) {
+        for (int part = 0; part < 2; ++part)
+            for (int i = 0; i < FS_SLOTS; ++i)
+                if (g_fs.vt[kFsSlot[part][i]] == kFsHook[part][i]) g_fs.vt[kFsSlot[part][i]] = g_fs.orig[part][i];
+        g_fs.vt = 0;
+    }
+    g_fs.plain = 0;
+    g_fs.looked = 0;
 }
 static void fs_request(int on) {
     if (!g_app) return;

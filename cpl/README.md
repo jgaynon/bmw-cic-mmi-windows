@@ -152,9 +152,11 @@ fills the whole screen. Off by default.
 To turn it on, tick **CIC messages** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty file
 `popups.on` in `CPLSET/` on the stick before installing.
 
-On CIC_L6_1009 builds (`B1009-500-...`) the terminalUI background is the older `CPeerL6ToolBackground` with no
-side-panel pictures, so full screen is asked for without a hook there once the build profile and that class's vtable
-have been checked. Off, none of this runs and nothing of HmiMain is hooked.
+On builds whose HmiMain has no `CPeerL6ToolTUIBackground` (the CIC_L6_1009 builds, such as `B1009-500-...`, and
+older ones), the terminalUI background has no side-panel pictures, so full screen is asked for without hooking
+anything. Where that class exists, the plugin checks its vtable before hooking it; if the entries are not as expected,
+it hooks nothing and `popups.on` does nothing. Off, none of this runs and nothing of HmiMain is hooked. Not tried in
+a car yet.
 
 ## Languages
 
