@@ -9,9 +9,10 @@
 #
 # UN_PROGRESS  a file: each step writes "<pct> <text>" (or "ERR <text>") to it for the menu's progress bar.
 # UN_REBOOT    a file: created as soon as something was removed; the launcher then restarts the CIC.
-# Exit 0: removed, or nothing there. 2: usage. 85: the flash could not be made writable. 86: files left.
-# Output: the launcher's INSTALL.TXT. The CIC has no rmdir: directories go with rm -R.
-USB=${INST_STICK:-/fs/usb0}
+# INST_STICK   the stick's folder, as the launcher got it from the CIC.
+# Exit 0: removed, or nothing there. 2: usage (or no INST_STICK). 85: the flash could not be made writable. 86: files
+# left. Output: the launcher's INSTALL.TXT. The CIC has no rmdir: directories go with rm -R.
+USB=$INST_STICK
 FLASH=/mnt/EFS_RO
 case "$1" in
 cpl) NAME=CARPLAY SUB=CPL HDD=/mnt/hbdebug/cpl ;;
@@ -21,6 +22,11 @@ aa) NAME="ANDROID AUTO" SUB=AAP HDD=/mnt/hbdebug/aap ;;
     exit 2
     ;;
 esac
+if [ -z "$USB" ] || [ ! -d "$USB" ]; then
+    echo "UNINSTALL_USAGE INST_STICK \"$USB\" is not the stick's folder: nothing removed"
+    [ -n "$UN_PROGRESS" ] && echo "ERR $NAME: NO STICK - SEE INSTALL.TXT" >"$UN_PROGRESS"
+    exit 2
+fi
 flush() {
     /bin/sync 2>/dev/null
     sync 2>/dev/null

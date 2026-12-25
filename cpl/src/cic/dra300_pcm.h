@@ -91,8 +91,10 @@ struct dra300_pcm *dra300_pcm_open(const struct dra300_pcm_cfg *cfg);
  * DRA300_E_TIMEOUT if none were taken, DRA300_E_BROKEN / DRA300_E_IPC on failure. */
 long dra300_pcm_write(struct dra300_pcm *p, const void *pcm, size_t frames, int timeout_ms);
 /* An AAC session's write: one access unit (1..DRA300_AAC_UNIT_MAX bytes) as one pack. The buffer goes to the DSP with
- * the pull_packs-th unit in it. pad: if the buffer goes with this unit, zero bytes after it up to the end of the DSP's
- * range (DRA300_RANGE), so that all of it reaches the decoder now; *pad_bytes (may be NULL): how many were added.
+ * the pull_packs-th unit in it. When it goes with less than DRA300_RANGE of packs in it, or pad is set, zero bytes
+ * follow up to the end of the DSP's range, so that all of it reaches the decoder now: short units (the phone's own
+ * silence is 6 bytes, a 40-byte pack) would otherwise wait in a range the writer never fills, as it sends no more than
+ * the DSP is to hold (dra300_aac.h). *pad_bytes (may be NULL): how many zeros were added.
  * 1: taken; DRA300_E_TIMEOUT: both buffers stayed with the DSP for timeout_ms, nothing taken; DRA300_E_ARG: not an AAC
  * session, or a length out of range; DRA300_E_BROKEN / DRA300_E_IPC on failure. */
 int dra300_pcm_write_unit(struct dra300_pcm *p, const uint8_t *au, size_t len, int timeout_ms, int pad,

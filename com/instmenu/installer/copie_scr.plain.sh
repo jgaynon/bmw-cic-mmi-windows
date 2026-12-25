@@ -17,14 +17,22 @@
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
-# The stick: /fs/usb0, which the media side (mme-update) links to the stick's mount. A CIC where that link never comes
-# has the stick only where vdev-medialaunch mounts it, /mnt/umass*: then the first USB mount with INSTMENU. ($0 is no
-# help: the CIC runs a decoded copy from /HBpersistence.) The menu and the installers get it in INST_STICK.
-USB=
-for C in /fs/usb0 /fs/usb[1-9] /mnt/umass*; do
-    [ -d "$C/INSTMENU" ] && USB=$C && break
-done
-[ -n "$USB" ] || exit 0
+# The stick: $1. The CIC's script launcher (proc_scriptlauncher) runs a decoded copy of this script from
+# /HBpersistence ($0 is no help) and passes the folder it found copie_scr.sh in, the stick's own mount
+# (/mnt/umass..., where vdev-medialaunch mounts it). Not a fixed path or a search: with two sticks in, that could be
+# the other one. The menu and the installers get it in INST_STICK.
+USB=$1
+if [ -z "$USB" ] || [ ! -d "$USB" ]; then
+    # Nowhere on a stick to report it: the CIC's /tmp (until it restarts) and stderr.
+    E="NO_STICK (\$1 \"$USB\" is not a folder: run by the CIC's script launcher, it is the stick's)"
+    echo "$E" >>/tmp/instmenu_no_stick.txt
+    echo "$E" >&2
+    exit 79
+fi
+if [ ! -d "$USB/INSTMENU" ]; then
+    { echo "Install menu @VERSION@"; echo "NO_INSTMENU (no INSTMENU folder in $USB: copy the whole stick)"; } >"$USB/INSTALL.TXT"
+    exit 79
+fi
 INST_STICK=$USB
 export INST_STICK
 DIR="$USB/INSTMENU"
@@ -37,6 +45,7 @@ LOG="$USB/INSTALL.TXT"
 echo "Install menu @VERSION@" >"$LOG" || exit 80
 exec >>"$LOG" 2>&1
 date 2>/dev/null
+echo "STICK $USB"
 flush() {
     /bin/sync 2>/dev/null
     sync 2>/dev/null
@@ -44,9 +53,17 @@ flush() {
 
 HAVE=
 [ -f "$DIR/cpl.sh" ] && [ -d "$USB/CPL" ] && HAVE="$HAVE cpl"
-# Android Auto's own installer (aa.sh, as it is) looks for its payload in /fs/usb0 and a few fixed paths only.
+# Android Auto's own installer (aa.sh, as it is) takes its payload from /fs/usb0: offered only when /fs/usb0 is this
+# stick. /fs/usb0 is the media side's (mme-update) link to a stick's mount, so it names the same folder as $1 (-ef: same
+# device and inode) on a CIC that makes the link, and another stick's or none on one that does not.
 if [ -f "$DIR/aa.sh" ] && [ -d "$USB/AAP" ]; then
-    if [ "$USB" = /fs/usb0 ]; then HAVE="$HAVE aa"; else echo "AA_NOT_OFFERED (its installer needs /fs/usb0)"; fi
+    if [ /fs/usb0 -ef "$USB" ]; then
+        HAVE="$HAVE aa"
+    elif [ -d /fs/usb0 ]; then
+        echo "AA_NOT_OFFERED (/fs/usb0 is another stick; its installer takes /fs/usb0)"
+    else
+        echo "AA_NOT_OFFERED (no /fs/usb0; its installer takes /fs/usb0)"
+    fi
 fi
 echo "ON_STICK$HAVE"
 [ -n "$HAVE" ] || {

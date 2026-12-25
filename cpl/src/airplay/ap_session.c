@@ -355,7 +355,17 @@ static struct ap_pl *setup_screen(struct ap_session *s, int type, const struct a
     }
     if (type == AIRPLAY_STREAM_MAIN_SCREEN) {
         atomic_store(&s->screen_open, true);
-        atomic_store(&s->screen_taken, false);
+        /* A SETUP 110 alone does not give the phone Main Screen. After our Take, until the phone says it holds the
+         * screen again (modesChanged), the stream is the late answer to an earlier Untake: the phone closes it again
+         * at once, and that close must not end the session (car log: SETUP 1.1 s after an Untake, 170 ms after the
+         * Take that followed it, closed 10 ms later with no frame). */
+        int owner = atomic_load(&s->screen_owner);
+        if (atomic_load(&s->screen_asked) && owner != AP_SCREEN_OWNER_PHONE)
+            LOGI(TAG, "screen stream type=%d set up while Main Screen is ours (the phone %s): Main Screen stays "
+                      "taken",
+                 type, owner == AP_SCREEN_OWNER_ACCESSORY ? "said so" : "has not answered our Take yet");
+        else
+            atomic_store(&s->screen_taken, false);
         atomic_store(&s->server->screen_setups, atomic_load(&s->server->screen_setups) + 1);
     }
     LOGI(TAG, "screen stream type=%d connectionID=%llu dataPort=%d (TCP, waiting for the phone)",
@@ -644,6 +654,31 @@ static void handle_teardown(struct ap_session *s, const struct ap_rtsp_msg *req)
     ap_pl_free(pl);
 }
 
+/* modesChanged's resources: who holds Main Screen (resourceID 1) now. When the phone gives it to us after our Take
+ * and a stream set up in the meantime had cleared screen_taken, it is set again, so the phone's close of that
+ * stream is taken as the answer to the Take and not as the session's end. */
+static void screen_owner_changed(struct ap_session *s, const struct ap_pl *resources)
+{
+    if (!resources || resources->type != AP_PL_ARRAY)
+        return;
+    for (size_t i = 0; i < resources->count; i++) {
+        const struct ap_pl *res = resources->items[i];
+        uint64_t id = 0, entity = 0;
+        if (!res || res->type != AP_PL_DICT || !ap_pl_get_uint(res, "resourceID", &id) || id != 1 ||
+            !ap_pl_get_uint(res, "entity", &entity))
+            continue;
+        if (entity != AP_SCREEN_OWNER_PHONE && entity != AP_SCREEN_OWNER_ACCESSORY)
+            return;
+        atomic_store(&s->screen_owner, (int)entity);
+        if (entity == AP_SCREEN_OWNER_ACCESSORY && atomic_load(&s->screen_asked) &&
+            !atomic_load(&s->screen_taken)) {
+            atomic_store(&s->screen_taken, true);
+            LOGI(TAG, "the phone gave Main Screen to us after a stream set up: Main Screen taken again");
+        }
+        return;
+    }
+}
+
 static void handle_command(struct ap_session *s, const struct ap_rtsp_msg *req)
 {
     struct airplay_server *server = s->server;
@@ -660,6 +695,7 @@ static void handle_command(struct ap_session *s, const struct ap_rtsp_msg *req)
         LOGW(TAG, "command for data stream %s not handled: %s", stream_id, text ? text : "?");
     } else if (strcmp(type, "modesChanged") == 0) {
         LOGI(TAG, "command type=%s params=%s", type, text ? text : "?");
+        screen_owner_changed(s, ap_pl_get(params, "resources"));
         const struct ap_pl *states = ap_pl_get(params, "appStates");
         if (states && states->type == AP_PL_ARRAY && server->cb.phone_call) {
             for (size_t i = 0; i < states->count; i++) {

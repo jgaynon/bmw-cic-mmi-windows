@@ -30,6 +30,12 @@
 #define BA_STATUS_DECLINED 37u
 #define BA_REASON_TIMEOUT 39u
 #define REASON_CLASS3_NONASSOC 7u /* Class 3 frame received from nonassociated STA */
+#define REASON_4WAY_TIMEOUT 15u   /* 4-Way Handshake timeout */
+/* An unanswered WPA2 handshake message is sent again this long after, with the next replay counter, until it has gone
+ * out this many times; then the phone is deauthenticated (reason 15). As hostapd's authenticator (wpa_auth.c: 1 s,
+ * dot11RSNAConfigPairwiseUpdateCount 4). */
+#define AP_EAPOL_RESEND_MS 1000u
+#define AP_EAPOL_SENDS 4u
 #define ACTION_CAT_PUBLIC 4u      /* Public Action frames are class 1: any station may send them */
 
 #define SUBTYPE_ASSOC_REQ 0u
@@ -518,6 +524,32 @@ static void handle_probe_req(struct ap_mlme *ap, const uint8_t *mpdu, size_t len
     (void)tx_mgmt(ap, rsp, o);
 }
 
+/* IEEE 802.11 reason codes a phone gives for leaving (Table 9-49), for the log. */
+static const char *reason_text(uint16_t reason)
+{
+    switch (reason) {
+    case 1:
+        return "unspecified";
+    case 2:
+        return "previous authentication no longer valid";
+    case 3:
+        return "leaving";
+    case 4:
+        return "inactivity";
+    case 6:
+    case 7:
+        return "frame from a station not authenticated or associated";
+    case 8:
+        return "leaving the BSS";
+    case 14:
+        return "MIC failure";
+    case 15:
+        return "4-way handshake timeout";
+    default:
+        return "other";
+    }
+}
+
 const char *ap_sta_gone_text(int why)
 {
     switch (why) {
@@ -527,6 +559,8 @@ const char *ap_sta_gone_text(int why)
         return "inactivity timeout";
     case AP_STA_GONE_REPLACED:
         return "replaced by another station after it went quiet";
+    case AP_STA_GONE_HANDSHAKE:
+        return "it did not answer the WPA2 handshake";
     default:
         return "the AP ended it";
     }
@@ -679,6 +713,7 @@ static void handle_assoc_req(struct ap_mlme *ap, const uint8_t *mpdu, size_t len
     if (m1_len > 0) {
         (void)tx_eapol(ap, sta, m1, m1_len);
         ap->last_eapol_tx_ms = now_ms;
+        ap->eapol_sends = 1;
     }
     char info[256];
     ap_mlme_format_assoc_info(&ap->sta_info, info, sizeof(info));
@@ -1031,6 +1066,7 @@ static void rx_data(struct ap_mlme *ap, const uint8_t *mpdu, size_t len, const s
         if (r > 0) {
             (void)tx_eapol(ap, ap->sta_mac, m3, (size_t)r);
             ap->last_eapol_tx_ms = now_ms;
+            ap->eapol_sends = 1;
         } else if (auth_now) {
             /* Install PTK TK (ptk[32..47]) into hardware CAM slot 4! */
             if (ap->ops.cam_set_key)
@@ -1124,7 +1160,9 @@ void ap_mlme_rx_80211(struct ap_mlme *ap, const uint8_t *mpdu, size_t len,
             handle_assoc_req(ap, mpdu, len, subtype == SUBTYPE_REASSOC_REQ, now_ms);
         } else if (subtype == SUBTYPE_DEAUTH || subtype == SUBTYPE_DISASSOC) {
             if (from_sta) {
-                LOGI(TAG, "STA sent %s", subtype == SUBTYPE_DEAUTH ? "Deauth" : "Disassoc");
+                uint16_t reason = len >= 26 ? get_le16(mpdu + 24) : 0;
+                LOGI(TAG, "STA sent %s, reason %u (%s)", subtype == SUBTYPE_DEAUTH ? "Deauth" : "Disassoc",
+                     (unsigned)reason, reason_text(reason));
                 clear_sta(ap, AP_STA_GONE_BY_STA);
             }
         } else if (subtype == SUBTYPE_ACTION) {
@@ -1286,6 +1324,23 @@ void ap_mlme_tick(struct ap_mlme *ap, uint64_t now_ms)
         LOGW(TAG, "STA idle for %llu ms -> deauthenticating", (unsigned long long)(now_ms - ap->last_sta_rx_ms));
         deauth_sta(ap, 4u /* Disassociated due to inactivity */, AP_STA_GONE_IDLE);
         return;
+    }
+    if (!ap->sta_authorized && (ap->wpa2.state == WPA2_WAIT_M2 || ap->wpa2.state == WPA2_WAIT_M4) &&
+        now_ms - ap->last_eapol_tx_ms >= AP_EAPOL_RESEND_MS) {
+        int m = ap->wpa2.state == WPA2_WAIT_M2 ? 1 : 3;
+        if (ap->eapol_sends >= AP_EAPOL_SENDS) {
+            LOGW(TAG, "WPA2 M%d sent %u times, not answered -> deauthenticating", m, ap->eapol_sends);
+            deauth_sta(ap, REASON_4WAY_TIMEOUT, AP_STA_GONE_HANDSHAKE);
+            return;
+        }
+        uint8_t f[256];
+        size_t n = ap_wpa2_resend(&ap->wpa2, f, sizeof(f));
+        if (n > 0) {
+            (void)tx_eapol(ap, ap->sta_mac, f, n);
+            ap->last_eapol_tx_ms = now_ms;
+            ap->eapol_sends++;
+            LOGI(TAG, "WPA2 M%d not answered: sent again (%u of %u)", m, ap->eapol_sends, AP_EAPOL_SENDS);
+        }
     }
     /* BA timeout (10.24.5): a session with no frames or BAR for its timeout ends, with a DELBA from us. */
     for (unsigned t = 0; t < AP_BA_TIDS; t++) {

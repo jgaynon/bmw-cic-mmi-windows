@@ -131,7 +131,7 @@ void dra_aac_flushed(struct dra_aac *q, uint64_t now_us);
 int dra_aac_query_due(const struct dra_aac *q, uint64_t now_us);
 enum dra_aac_health { DRA_AAC_OK, DRA_AAC_DROPPED, DRA_AAC_STALLED };
 /* Its answer. DROPPED: the DSP's decoder threw its input away and goes on with what comes next; STALLED: it has units
- * and has consumed none for 2 s. q->pos says what it made of it. */
+ * (in its input, or sent and not in it yet) and has consumed none for 2 s. q->pos says what it made of it. */
 enum dra_aac_health dra_aac_time_info(struct dra_aac *q, const struct dra300_pcm_stats *st, uint64_t now_us);
 /* us of sound sent since the START or flush. */
 uint64_t dra_aac_sent_us(const struct dra_aac *q);

@@ -22,6 +22,10 @@ struct cp_ctrl_cfg {
     int (*has_address)(void *user);     /* the phone has its DHCP address (for the screen and the log) */
     int (*came)(void *user);            /* the phone is connected to AirPlay: stop asking */
     void (*on_progress)(void *user, const char *text); /* for the screen */
+    /* Once per join: the phone is on our Wi-Fi but has not published _carplay-ctrl._tcp after CP_CTRL_UNPUBLISHED
+     * questions. An iPhone that rejoined by itself (its Wi-Fi dropped) waits for the accessory's Bluetooth
+     * reconnect before it does (Apple's CarPlay spec, 23.2.5). May be NULL. */
+    void (*unpublished)(void *user);
     void *user;
 };
 

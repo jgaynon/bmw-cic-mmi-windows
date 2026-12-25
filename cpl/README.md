@@ -39,6 +39,7 @@ without the DSP decoder blobs (the TI tools are then not needed).
 
 | HmiMain build                             | Date       | DSP image | Status |
 | ----------------------------------------- | ---------- | --------- | ------ |
+| `CIC_L6_Release B1008-515-0831B` Build 5  | 2008/07/31 | 2021504   | ❌     |
 | `CIC_L6_Release B1108-520-0835C` Build 5  | 2008/08/25 | 2021600   | ❌     |
 | `CIC_L6_Release B0903-500-0846A` Build 43 | 2008/11/10 | 2021600   | ❌     |
 | `CIC_L6_Release B0909-500-0920E` Build 84 | 2009/05/27 | 2026684   | ✅     |
@@ -119,7 +120,7 @@ touches; if it cannot be written, the mark stays on the choice before.
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
-("Waiting" while there is nothing else to say). Settings opens a page with two rows, each with BMW's own checkbox, and
+("Waiting" while there is nothing else to say). Settings opens a page with three rows, each with BMW's own checkbox, and
 the **Dark mode** row (see [Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
 
@@ -127,13 +128,14 @@ open. Back goes to the CarPlay page:
 | --- | --- | --- |
 | Logging | `logs.on` (on) | `plugin.log` at once, the session's logs (`cicplay.log` and the rest) from the next Connect |
 | Auto-open | `autostart.off` (off) | at once |
+| CIC messages | `popups.on` (on) | the next time CarPlay is shown (see [below](#cic-messages-over-carplay)) |
 
 The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
 were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
-`CPLSET/`). A stick installed later also sets these two: `autostart.off` as the stick has it, `logs.on` only when
-the stick has it.
+`CPLSET/`). A stick installed later also sets these three: `autostart.off` as the stick has it, `logs.on` and
+`popups.on` only when the stick has them.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
 `PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
@@ -144,26 +146,15 @@ that `updateModel`, a row that is on has a `*` before its name.
 
 ## CIC messages over CarPlay
 
-An empty file `popups.on` in `CPLSET/` on the stick lets the CIC's own popups (Check Control messages, "Ignition
-switched on!", an incoming call) show over CarPlay. It is a switch: the installer copies it to
-`/mnt/hbdebug/cpl/` and removes it from there when the stick no longer has it. Off by default. While it is on and a
-CarPlay session is on screen:
+Shows the CIC's own popups (Check Control messages, "Ignition switched on!", an incoming call) over CarPlay, which then
+fills the whole screen. Off by default.
 
-- HmiMain's menu layer stays shown above the CarPlay picture, so its popups draw over it.
-- Page 410 is put in the stock TerminalUI's whole-screen mode (`TERMINALUI_FULLSCREEN`, RHMI property 13 of the
-  terminalUI component), so HmiMain draws no left column, title, status bar or split-screen tab around it.
-- In that mode the stock TerminalUI background (`CPeerL6ToolTUIBackground`) would draw two side panels over CarPlay.
-  The plugin hooks that class's vtable in HmiMain's writable data (no code is patched) so that it neither loads nor
-  paints them. HmiMain calls these methods through the class's second base, so both parts of the vtable group are
-  hooked; before writing, the plugin checks every entry and the thunks' targets. If one does not match, it hooks
-  nothing, and CarPlay runs as without `popups.on` (`no popups over CarPlay` in plugin.log). Tried in a car on
-  B1107-501-1121A and B1107-501-1123L; the layout is the same in B1107-501-1123C, B1107-501-1123S, B1203-490-1135A and
-  B1203-490-1215A. The CIC_L6_1009 builds (`B1009-500-...`) have no `CPeerL6ToolTUIBackground`: their terminalUI
-  background is the older `CPeerL6ToolBackground`, which has no side-panel pictures, so full screen is asked for
-  without a hook there once the build profile and that class's vtable have been checked. Not tried in a car yet.
-- MENU then reaches the page too and does what `buttons.txt` says (default `home`); `option` (`cic_home`) leaves.
+To turn it on, tick **CIC messages** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty file
+`popups.on` in `CPLSET/` on the stick before installing.
 
-Off, none of this runs and nothing of HmiMain is hooked.
+On CIC_L6_1009 builds (`B1009-500-...`) the terminalUI background is the older `CPeerL6ToolBackground` with no
+side-panel pictures, so full screen is asked for without a hook there once the build profile and that class's vtable
+have been checked. Off, none of this runs and nothing of HmiMain is hooked.
 
 ## Languages
 
@@ -223,6 +214,9 @@ Known limitations (Android Auto itself does not check for CarPlay):
 ## Troubleshooting
 
 - **No call or Siri audio (voice connection refused):** open an issue with `CPLINSTALL.TXT` from the stick.
+- **No CarPlay navigation prompts on an Asian CIC:** turn on **ASN nav prompts** in the install menu's **Config**, or put
+  an empty file `apnnav.on` in `CPLSET/` on the stick before installing, then restart the CIC. This is experimental and off
+  by default. It changes the CIC's navigation program in RAM only, so turning it off and restarting undoes it.
 
 ## Licence
 

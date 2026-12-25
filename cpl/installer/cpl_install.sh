@@ -13,16 +13,19 @@
 #   HDD   /mnt/hbdebug/cpl/<switch> : the files of $USB/CPLSET/ named in CPL_SWITCHES (below), as the stick says:
 #         one that is not on the stick is removed. Files not in the list (switch files no code reads any more) are
 #         never touched. When the CIC's persistency directory has no 00170001.swt (SVS FSC marker), nosvs.on is
-#         the installer's, whatever the stick has: it holds the path of the first file in that directory, which
-#         auxsrc nosvs points the speech check at (empty when there is none: auxsrc's own default).
+#         created automatically (empty; auxsrc nosvs points the speech check at nosvs.on itself) unless the stick
+#         provides its own CPLSET/nosvs.on.
 # The AirPlay/lockdown state in /mnt/hbdebug/cpl/state is never touched.
 
-# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt and offdelay.txt are only ever set from the
-# stick, never removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; offdelay.txt: seconds from the car
-# switched off to CarPlay's disconnect; without one on the stick the car keeps what it has).
-CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt"
-# popups.on: the CIC's popups over a full-screen CarPlay (README, "CIC messages over CarPlay").
-CPL_SWITCHES="nosvs.on popups.on"
+# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt, offdelay.txt, popups.on and apnnav.on are
+# only ever set from the stick, never removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; offdelay.txt:
+# seconds from the car switched off to CarPlay's disconnect; without one on the stick the car keeps what it has).
+# popups.on: the CIC's popups over a full-screen CarPlay (README, "CIC messages over CarPlay"); also switched on the
+# CarPlay page's Settings, whose choice a stick without it keeps.
+# apnnav.on: experimental opt-in switch to patch apnnav in RAM for 0x58 navigation prompts (README); also switched in
+# the install menu's Config, whose choice a stick without it keeps.
+CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt popups.on apnnav.on"
+CPL_SWITCHES="nosvs.on"
 [ -f "$USB/CPLSET/switches.list" ] && CPL_SWITCHES="$CPL_SWITCHES $(cat "$USB/CPLSET/switches.list")"
 
 cpl_switches() {
@@ -53,31 +56,20 @@ cpl_switches() {
             continue
             ;;
         esac
-        if [ "$N" = nosvs.on ] && [ "$AUTO_NOSVS" = 1 ]; then
-            continue
-        elif [ -f "$USB/CPLSET/$N" ]; then
+        if [ -f "$USB/CPLSET/$N" ]; then
             inst "$USB/CPLSET/$N" "$CDIR/$N" 644 || echo "SWITCH_FAILED $N"
             echo "SWITCH_SET $N"
+        elif [ "$N" = nosvs.on ] && [ "$AUTO_NOSVS" = 1 ]; then
+            continue
         elif [ -f "$CDIR/$N" ]; then
             rm -f "$CDIR/$N" && echo "SWITCH_REMOVED $N (not on stick)"
         fi
     done
-    if [ "$AUTO_NOSVS" = 1 ]; then
-        # the first file in the directory (auxsrc takes a path of up to 63 bytes)
-        SVS_FILE=
-        for F in "$PDIR"/*; do
-            if [ -f "$F" ] && [ ${#F} -le 63 ]; then
-                SVS_FILE=$F
-                break
-            fi
-        done
-        [ -n "$SVS_FILE" ] || echo "SVS_FSC_NO_FILE (no file in $PDIR for nosvs.on)"
-        OLD=
-        [ -f "$CDIR/nosvs.on" ] && { read -r OLD <"$CDIR/nosvs.on" || :; }
-        if [ -f "$CDIR/nosvs.on" ] && [ "$OLD" = "$SVS_FILE" ]; then
-            echo "SWITCH_KEEP nosvs.on $SVS_FILE (no 00170001.swt)"
-        elif echo "$SVS_FILE" >"$CDIR/nosvs.on" && chmod 644 "$CDIR/nosvs.on"; then
-            echo "SWITCH_AUTO nosvs.on $SVS_FILE (no 00170001.swt)"
+    if [ "$AUTO_NOSVS" = 1 ] && [ ! -f "$USB/CPLSET/nosvs.on" ]; then
+        if [ -f "$CDIR/nosvs.on" ] && [ ! -s "$CDIR/nosvs.on" ]; then
+            echo "SWITCH_KEEP nosvs.on (no 00170001.swt)"
+        elif : >"$CDIR/nosvs.on" && chmod 644 "$CDIR/nosvs.on"; then
+            echo "SWITCH_AUTO nosvs.on (no 00170001.swt)"
             CHANGED=1
         else
             echo "SWITCH_FAILED nosvs.on (auto, no 00170001.swt)"
@@ -177,10 +169,12 @@ cpl_install() {
 
     # One level at a time: the CIC's mkdir -p walks up to /mnt, which fails there.
     for D in "$CDIR" "$CDIR/mfi" "$CDIR/icons" "$CDIR/fw"; do
-        [ -d "$D" ] || mkdir "$D" || {
-            echo "CPL_NO_HDD_DIR $D"
-            return 1
-        }
+        [ -d "$D" ] && continue
+        E=$(mkdir "$D" 2>&1) && continue
+        echo "$E"
+        echo "CPL_NO_HDD_DIR $D"
+        cpl_no_space "$E"
+        return 1
     done
     prog "15 PATCHING DSP"
     cpl_dsp || return 1
@@ -298,6 +292,23 @@ cpl_free_kb() {
         esac
         P=$W
     done
+}
+
+# cpl_no_space MKDIR_ERROR: when a folder on /mnt/hbdebug could not be made for lack of space, says which lack in the
+# log (the screen keeps the general stop line). df -k counts free blocks only: a
+# file system with blocks free but no free inode (or a damaged one) gives "No space left on device" on every new file
+# while df shows plenty free.
+cpl_no_space() {
+    case "$1" in *"No space left"*) ;; *) return 0 ;; esac
+    cpl_free_kb /mnt/hbdebug
+    if [ -n "$FREEKB" ] && [ "$FREEKB" -ge 1024 ]; then
+        echo "CPL_HDD_TAKES_NO_NEW_FILES /mnt/hbdebug: mkdir says no space left, but df -k shows $FREEKB KB free" \
+            "there, so its file system takes no new file (no free inode left, or damaged). This install stopped" \
+            "before writing anything to the CIC, and cannot go on until /mnt/hbdebug takes new files again."
+    else
+        echo "CPL_HDD_FULL /mnt/hbdebug: ${FREEKB:-an unknown number of} KB free. This install stopped before" \
+            "writing anything to the CIC."
+    fi
 }
 
 # SZKB: size of the file $1 in KB, rounded up (from ls -l); empty when unknown.

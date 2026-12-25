@@ -74,7 +74,7 @@ static unsigned cpl_word_put(char *out, unsigned len, unsigned cap, int word, in
 }
 
 #ifndef CPL_I18N_SHIM_ONLY
-/* Group 2, only in libcicplay.so: everything else the page can show. A row: the English, then the eight translations
+/* Group 2, only in libcicplay.so: everything else the page can show. A row: the English, then the nine translations
  * in one string, separated by '|', in the order de|fr|it|es|nl|pt|pl|ru|zh-Hans. */
 struct cpl_tr { const char *en; const char *tr; };
 static const struct cpl_tr kCplTr[] = {
@@ -108,7 +108,7 @@ static const struct cpl_tr kCplTr[] = {
     {CPL_MSG_SOURCE_IN_USE, "Videoquelle belegt, bitte andere Quelle wählen|Source vidéo prise, choisissez une autre source|Sorgente video occupata, sceglierne un'altra|Fuente de vídeo ocupada, elija otra fuente|Videobron bezet, kies een andere bron|Fonte de vídeo ocupada, escolha outra fonte|Źródło wideo zajęte, wybierz inne źródło|Источник видеосигнала используется, выберите другой|视频源被占用，请选择其他源"},
     {CPL_MSG_INPUT_FAILED, "Videoeingang fehlgeschlagen|L'entrée vidéo a échoué|Ingresso video non riuscito|Falló la entrada de vídeo|Video-ingang werkt niet|A entrada de vídeo falhou|Wejście wideo zawiodło|Сбой видеовхода|视频输入失败"},
     {CPL_MSG_INPUT_NOT_READY, "Videoeingang noch nicht bereit, bitte wiederholen|Entrée vidéo pas encore prête, réessayez|Ingresso video non ancora pronto, riprovare|Entrada de vídeo aún no lista, vuelva a intentarlo|Video-ingang nog niet klaar, probeer het nog eens|Entrada de vídeo ainda não pronta, tente novamente|Wejście wideo jeszcze niegotowe, spróbuj ponownie|Видеовход не готов, попробуйте снова|视频输入未就绪，请重试"},
-    {CPL_MSG_SOURCE_LATE, "Videoquelle zu spät, bitte wiederholen|Source vidéo trop lente, réessayez|Sorgente video in ritardo, riprovare|La fuente de vídeo tardó, vuelva a intentarlo|Videobron te laat, probeer het nog eens|Fonte de vídeo atrasada, tente novamente|Źródło wideo za późno, spróbuj ponownie|Источник видеосигнала отвечает с задержкой, попробуйте снова|视频源延迟，请重试"},
+    {CPL_MSG_SOURCE_LATE, "Videoquelle zu spät, bitte wiederholen|Source vidéo trop lente, réessayez|Sorgente video in ritardo, riprovare|La fuente de vídeo tardó, vuelva a intentarlo|Videobron te laat, probeer het nog eens|Fonte de vídeo atrasada, tente novamente|Źródło wideo za późno, spróbuj ponownie|Видеоисточник отвечает с задержкой, повторите|视频源延迟，请重试"},
     {CPL_MSG_DISC_PLAYING, "Disc wird abgespielt, bitte andere Quelle wählen|Disque en cours, choisissez une autre source|Disco in riproduzione, scegliere un'altra sorgente|Se reproduce un disco, elija otra fuente|Er speelt een disc, kies een andere bron|Disco a reproduzir, escolha outra fonte|Gra płyta, wybierz inne źródło|Воспроизводится диск, выберите другой источник|正在播放光盘，请选择其他源"},
     {CPL_MSG_CIC_SLOW, "CIC zu langsam, bitte wiederholen|CIC trop lent, réessayez|CIC troppo lento, riprovare|CIC demasiado lento, vuelva a intentarlo|CIC te traag, probeer het nog eens|CIC demasiado lento, tente novamente|CIC za wolny, spróbuj ponownie|Медленный отклик CIC, повторите попытку|CIC响应慢，请重试"},
     {CPL_MSG_OPERATION_FAILED, "Aktion fehlgeschlagen|L'opération a échoué|Operazione fallita|Falló la operación|Handeling mislukt|Operação falhada|Operacja się nie powiodła|Сбой выполнения операции|操作失败"},
@@ -186,20 +186,20 @@ static const struct cpl_tr kCplTr[] = {
 /* Group 3, only in libcicplay.so: the settings page (the Settings button). Laid out like group 1: a line per
  * language (en de fr it es nl pt pl ru zh-Hans), CPL_S_WORDS words on each, in CPL_S_* order, separated by '|'. */
 enum {
-    CPL_S_LOGS, CPL_S_AUTO, CPL_S_NOT_SAVED, CPL_S_CRASH, CPL_S_NO_HMI, CPL_S_NO_USB, CPL_S_PAUSE, CPL_S_WORDS
+    CPL_S_LOGS, CPL_S_AUTO, CPL_S_POPUPS, CPL_S_NOT_SAVED, CPL_S_CRASH, CPL_S_NO_HMI, CPL_S_NO_USB, CPL_S_PAUSE, CPL_S_WORDS
 };
 static const char kCplSetWords[] =
-    CPL_MSG_S_LOGS "|" CPL_MSG_S_AUTO "|" CPL_MSG_S_NOT_SAVED "|"
+    CPL_MSG_S_LOGS "|" CPL_MSG_S_AUTO "|" CPL_MSG_S_POPUPS "|" CPL_MSG_S_NOT_SAVED "|"
     CPL_MSG_AUTO_CRASH "|" CPL_MSG_AUTO_NO_HMI "|" CPL_MSG_AUTO_NO_USB "|" CPL_MSG_AUTO_PAUSE "\n"   /* en */
-    "Protokolle|Autostart|Nicht gespeichert|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
-    "Journaux|Ouverture auto|Non enregistré|plantage|HMI absent|USB absent|pause\n"   /* fr */
-    "Registri|Avvio automatico|Non salvato|errore|HMI assente|USB assente|pausa\n"   /* it */
-    "Registros|Autoinicio|No guardado|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
-    "Logbestanden|Auto-openen|Niet opgeslagen|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
-    "Registos|Início auto|Não guardado|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
-    "Logi|Autostart|Nie zapisano|awaria|brak HMI|brak USB|pauza\n"   /* pl */
-    "Логи|Автооткрытие|Не сохранено|сбой|нет HMI|нет USB|пауза\n"   /* ru */
-    "日志|自动启动|未保存|崩溃|无HMI|无USB|暂停\n";   /* zh-Hans */
+    "Protokolle|Autostart|CIC-Meldungen|Nicht gespeichert|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
+    "Journaux|Ouverture auto|Messages CIC|Non enregistré|plantage|HMI absent|USB absent|pause\n"   /* fr */
+    "Registri|Avvio automatico|Messaggi CIC|Non salvato|errore|HMI assente|USB assente|pausa\n"   /* it */
+    "Registros|Autoinicio|Mensajes CIC|No guardado|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
+    "Logbestanden|Auto-openen|CIC-meldingen|Niet opgeslagen|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
+    "Registos|Início auto|Mensagens CIC|Não guardado|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
+    "Logi|Autostart|Komunikaty CIC|Nie zapisano|awaria|brak HMI|brak USB|pauza\n"   /* pl */
+    "Логи|Автооткрытие|Сообщения CIC|Не сохранено|сбой|нет HMI|нет USB|пауза\n"   /* ru */
+    "日志|自动启动|CIC消息|未保存|崩溃|无HMI|无USB|暂停\n";   /* zh-Hans */
 
 /* Appends settings word (CPL_S_*) in lang to out (at most cap - 1 bytes in all); returns the new length. */
 static unsigned cpl_set_put(char *out, unsigned len, unsigned cap, int word, int lang) {

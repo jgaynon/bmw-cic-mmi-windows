@@ -36,7 +36,8 @@ struct ap_wpa2 {
     uint8_t anonce[WPA2_NONCE_LEN];
     uint8_t snonce[WPA2_NONCE_LEN];
     uint8_t ptk[WPA2_PTK_LEN]; /* KCK[0..15], KEK[16..31], TK[32..47] */
-    uint64_t replay_cnt;
+    uint64_t replay_cnt;   /* of the last EAPOL-Key frame sent */
+    uint64_t replay_first; /* of the first send of the message waiting for its answer: an answer to any send counts */
 };
 
 /* Pure crypto helpers (IEEE 802.11i / RFC 3394), exposed for unit tests. */
@@ -68,6 +69,10 @@ size_t ap_wpa2_start(struct ap_wpa2 *w, const uint8_t sta_mac[6],
  *  - On invalid/ignored frame: returns 0 with *authorized = 0 (or < 0 on error). */
 int ap_wpa2_handle_eapol(struct ap_wpa2 *w, const uint8_t *eapol, size_t len, uint8_t *out_eapol,
                          size_t out_cap, int *authorized);
+
+/* The message waiting for its answer (M1 in WPA2_WAIT_M2, M3 in WPA2_WAIT_M4) once more, with the next replay counter,
+ * as an authenticator sends it again when it is not answered (hostapd's wpa_auth.c). Its length, 0 in any other state. */
+size_t ap_wpa2_resend(struct ap_wpa2 *w, uint8_t *out_eapol, size_t out_cap);
 
 void ap_wpa2_reset(struct ap_wpa2 *w);
 

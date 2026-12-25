@@ -162,6 +162,9 @@ struct bt_stack {
     int has_once;
     int held;            /* CarPlay runs with held_addr: no other phone may call in */
     uint8_t held_addr[6];
+    int recall_only;     /* calling back the phone that left CarPlay: only recall_addr (bt_stack_recall) */
+    uint8_t recall_addr[6];
+    int recall_off;      /* no call goes out by itself (bt_stack_recall_hold) */
 
     /* Pairing with a code (numeric comparison), under lock. The event thread never waits for the user: the code is
      * kept here for the screen, the answer comes back here, and the event thread sends it on its next pass. */
@@ -691,7 +694,7 @@ static void reset_link_state(struct bt_stack *bt)
 /* The phone called last did not answer: the next in the order soon, and the whole order again after a pause. */
 static void page_next(struct bt_stack *bt)
 {
-    int n = bt->nbonds > 0 ? bt->nbonds : 1;
+    int n = bt->recall_only && !bt->has_once ? 1 : bt->nbonds > 0 ? bt->nbonds : 1;
     int fails = ++bt->page_fails;
     bt->page_at = mono_ms() + (fails == 0 || fails % n != 0 ? PAGE_NEXT_MS
                                : fails / n <= PAGE_OFTEN    ? PAGE_AGAIN_MS
@@ -789,6 +792,7 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
         bt->connected_at = mono_ms();
         bt->served = 0;
         bt->has_once = 0;
+        bt->recall_only = 0;
         bt->cfm_refused = 0;
         bt->acl_handle = handle;
         memcpy(bt->peer_addr, p_msb, 6);
@@ -1122,7 +1126,7 @@ static void *evt_thread_main(void *arg)
         iap2_open_tick(bt);
         confirm_tick(bt);
         add_tick(bt);
-        if (bt->page_at && !bt->stop && mono_ms() >= bt->page_at) {
+        if (bt->page_at && !bt->stop && !bt->recall_off && mono_ms() >= bt->page_at) {
             bt->page_at = 0;
             (void)bt_stack_page_bonded(bt, bt->page_force);
         }
@@ -1398,6 +1402,8 @@ int bt_stack_page_bonded(struct bt_stack *bt, int force)
         const struct bt_bond *b = &bt->bonds[idx[pos]];
         if ((!force && b->manual_disconnect) || b->no_iap2 || b->not_confirmed)
             continue;
+        if (bt->recall_only && !bt->has_once && memcmp(b->addr, bt->recall_addr, 6) != 0)
+            continue; /* the phone that left CarPlay is called back, not another one */
         memcpy(target, b->addr, 6);
         bt->page_pos = pos;
         /* The first call goes to a phone the user chose: known phones that come by themselves wait that long. */
@@ -1433,6 +1439,74 @@ void bt_stack_drop_link(struct bt_stack *bt)
     if (!bt || !bt->connected)
         return;
     hci_disconnect(bt, bt->acl_handle);
+}
+
+int bt_stack_recall(struct bt_stack *bt, const char *peer_mac, int force)
+{
+    uint8_t addr[6];
+    const char *why = NULL;
+    int has_peer = peer_mac && parse_mac(peer_mac, addr) == 0, known = 0;
+    if (!bt)
+        return -1;
+    /* The event thread's state, as bt_phones_ask: under its lock, so a call it starts meanwhile is seen. */
+    pthread_mutex_lock(&bt->link_lock);
+    pthread_mutex_lock(&bt->lock);
+    if (force) {
+        bt->recall_off = 0;
+        for (int i = 0; i < bt->nbonds; i++)
+            bt->bonds[i].manual_disconnect = 0;
+    }
+    if (bt->recall_off)
+        why = "held off";
+    else if (!bt->ready)
+        why = "the controller is not up";
+    else if (bt->connected)
+        why = "a phone is connected";
+    else if (bt->paging)
+        why = "a call is out";
+    else if (bt->add)
+        why = "a new phone is being added";
+    else if (bt->held)
+        why = "CarPlay holds a phone";
+    else if (bt->cfm_wait)
+        why = "a pairing code is on the screen";
+    if (!why) {
+        const struct bt_bond *b = has_peer ? bond_find_locked(bt, addr) : NULL;
+        known = b != NULL;
+        bt->recall_only = 0;
+        if (b && !bt->has_once) {
+            memcpy(bt->recall_addr, addr, 6);
+            if (force) { /* Connect: that phone first, then the others */
+                memcpy(bt->once, addr, 6);
+                bt->has_once = 1;
+            } else {
+                bt->recall_only = 1;
+            }
+        }
+        bt->page_fails = 0;
+        bt->page_force = force;
+        bt->page_at = mono_ms();
+    }
+    pthread_mutex_unlock(&bt->lock);
+    pthread_mutex_unlock(&bt->link_lock);
+    if (why)
+        LOGI(TAG, "calling the phone back: not now (%s)", why);
+    else
+        LOGI(TAG, "calling the phone back%s (%s)", force ? ", also one disconnected by hand" : "",
+             known ? "the one that left CarPlay" : "the calling order");
+    return why ? -1 : 0;
+}
+
+void bt_stack_recall_hold(struct bt_stack *bt, int off)
+{
+    if (!bt)
+        return;
+    pthread_mutex_lock(&bt->lock);
+    int was = bt->recall_off;
+    bt->recall_off = off ? 1 : 0;
+    pthread_mutex_unlock(&bt->lock);
+    if (was != (off ? 1 : 0))
+        LOGI(TAG, "calls by itself %s", off ? "held off" : "allowed again");
 }
 
 void bt_stack_mark_manual_disconnect(struct bt_stack *bt, const char *peer_mac)
@@ -1676,6 +1750,7 @@ int bt_phones_ask(const char *mac)
             bt->add = !mac;
             bt->add_until = mac ? 0 : mono_ms() + ADD_FOR_MS;
             bt->has_once = mac != NULL;
+            bt->recall_only = 0; /* the user's choice, not the phone that left */
             if (mac) {
                 struct bt_bond *b = bond_find_locked(bt, addr);
                 if (b)

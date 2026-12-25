@@ -1,7 +1,7 @@
 /* CarPlay voice on the CIC's io-audio devices (voice_qnx.h): AirPlay LPCM
  * or Opus streams -> 16 kHz mono -> FABSDS (Siri, calls, alerts: connection 0x31)
  * or FABNavi (prompts, stream 101: connection 0x58, BMW's navigation voice, which
- * the car mixes over the music), and FACBMIC voice 2 -> the phone's microphone
+ * the car mixes over the music), and FACBMIC voice 1 (0-based) -> the phone's microphone
  * uplink. See voice_qnx.h for the io-audio configuration. FABNavi is untested on hardware.
  *
  * Threads:
@@ -28,6 +28,7 @@
 
 #include "aec.h"
 #include "aec_delay.h"
+#include "asn_program.h"
 #include "cpl_paths.h"
 #include "cp_log.h"
 #include "opus_codec.h"
@@ -94,8 +95,6 @@
  * only at 48 kHz (1920 bytes mono); a packet there is 708 samples. */
 #define MIC_PCM_BYTES_MAX 1416
 #define MIC_SILENCE_FRAMES 256                /* 16 ms at 16 kHz, one FACBMIC fragment */
-#define CAP_SWITCH_BLOCKS 24                  /* ~384 ms of live mic uplink: selected voice zeros, another active */
-#define CAP_SWITCH_PEAK 64                    /* minimum peak to treat another FACBMIC voice as active (not 1-LSB noise) */
 #define CAP_NO_DATA_MS 2000                   /* FACBMIC open but silent this long: reopen */
 #define CAP_RETRY_MS 5000
 #define MIC_STATS_MS 10000
@@ -840,6 +839,7 @@ struct vq_out {
     volatile int conn;             /* its connection granted */
     volatile int busy;             /* computed by its playback thread */
     uint64_t unavail_until;        /* g_v.lock: its device given up until then (now_us), 0 = not */
+    int per_prompt;                /* set by voice_start: opened for a phrase and closed after it, never held */
 };
 
 static struct {
@@ -855,10 +855,20 @@ static struct {
     struct vq_out out[VQ_OUTS];
     volatile int capture_want;
     volatile int mic_open;
+    volatile int sds_playing;      /* 1 while FABSDS playback thread has the device actively playing */
+    volatile int hsct_mic_listed;  /* 0x2e in HSCT: -1 unknown, 0 absent, 1 listed (logging only) */
+    volatile int hsct_mic_state;   /* 0x2e state when listed, else -1 */
+    volatile int hsct_mic_ever;    /* 1 if 0x2e was seen listed at any point during this 0x31 episode */
+    volatile int hsct_bt;          /* BMW phone BT connection in HSCT: -1 unknown, 0 absent, 1 listed */
+    volatile unsigned hsct_gen;    /* incremented when 0x2e or phone_bt changes */
+    int asn;                       /* set by voice_start: 1 if CicHighAsn* is present */
     int mic_gen, mic_codec, mic_rate, mic_channels, mic_telephony;
     voice_mic_sink mic_sink;
 } g_v = {.lock = PTHREAD_MUTEX_INITIALIZER,
          .cond_once = PTHREAD_ONCE_INIT,
+         .hsct_mic_listed = -1,
+         .hsct_mic_state = -1,
+         .hsct_bt = -1,
          .out = {{VQ_OUT_SDS, VQ_SDS_DEV, "FABSDS", "0x31"}, {VQ_OUT_NAV, VQ_NAV_DEV, "FABNavi", "0x58"}}};
 
 static void voice_cond_init(void)
@@ -1118,6 +1128,24 @@ void voice_connection(int on)
     pthread_mutex_unlock(&g_v.lock);
 }
 
+void voice_hsct_mic(int mic_listed, int mic_state, int phone_bt)
+{
+    int fresh = !g_v.out[VQ_OUT_SDS].conn;
+    int changed = fresh ||
+                  (mic_listed != g_v.hsct_mic_listed) ||
+                  (mic_state != g_v.hsct_mic_state) ||
+                  (phone_bt != g_v.hsct_bt);
+    g_v.hsct_mic_listed = mic_listed;
+    g_v.hsct_mic_state = mic_state;
+    if (fresh)
+        g_v.hsct_mic_ever = (mic_listed == 1);
+    else if (mic_listed == 1)
+        g_v.hsct_mic_ever = 1;
+    g_v.hsct_bt = phone_bt;
+    if (changed)
+        g_v.hsct_gen++;
+}
+
 int voice_busy(void)
 {
     return g_v.started && (g_v.mic_open || g_v.out[VQ_OUT_SDS].busy);
@@ -1362,10 +1390,10 @@ static void *play_main(void *arg)
     /* FABSDS allows only one client at a time (first come, first served), so like FACBMIC it is opened once
      * CarPlay is shown and kept until the session ends; "open" below = a phrase is being played.
      * FABNavi uses the same driver for BMW's navigation prompts and is held the same way (while held, BMW's own
-     * navigation voice is not heard). */
+     * navigation voice is not heard), except where o->per_prompt: opened for a prompt, closed when it has played out. */
     struct vq_out *o = arg;
     int sds = o->index == VQ_OUT_SDS;   /* the echo canceller's reference and the microphone's rules: FABSDS only */
-    int held = 0, hold_tries = 0;
+    int held = 0, hold_tries = 0, keep;
     uint64_t hold_at = 0;
     struct timeline ref_tl;        /* the echo canceller's reference: where each fragment written plays */
     int16_t *frag = malloc(sizeof(int16_t) * 8192);
@@ -1391,16 +1419,19 @@ static void *play_main(void *arg)
         pthread_mutex_unlock(&g_v.lock);
         reap(dead);
         o->busy = sv.busy || open;
+        if (sds)
+            g_v.sds_playing = open;
         siri = sds && g_v.mic_open && !sv.call;
+        keep = g_v.capture_want && !o->per_prompt;   /* held between phrases while CarPlay is shown */
 
         if (!open) {
             if (!g_v.capture_want)
                 hold_tries = 0, hold_at = 0;
-            if (held && !g_v.capture_want) {
+            if (held && !keep) {
                 g_dev_ops->close(&dev);
                 held = 0;
                 LOGI(TAG, "%s given back (session over)", o->name);
-            } else if (!held && g_v.capture_want && hold_tries < HOLD_TRIES && now >= hold_at && !conn) {
+            } else if (!held && keep && hold_tries < HOLD_TRIES && now >= hold_at && !conn) {
                 hold_tries++;
                 hold_at = now + HOLD_RETRY_MS * 1000ull;
                 if (g_dev_ops->open(&dev, 0, o->dev) == 0) {
@@ -1455,7 +1486,7 @@ static void *play_main(void *arg)
                 uint64_t dl = 0;
                 if (sv.avail > 0 || sv.busy) {
                     dl = now + 10000u;
-                } else if (g_v.capture_want && !held && hold_tries < HOLD_TRIES && !conn) {
+                } else if (keep && !held && hold_tries < HOLD_TRIES && !conn) {
                     dl = hold_at > now ? hold_at : now + 10000u;
                 }
                 voice_wait_until(seq, dl);
@@ -1466,7 +1497,7 @@ static void *play_main(void *arg)
         if (!conn) {
             LOGI(TAG, "connection %s gone while playing: %s stopped, %u ms kept queued", o->conn_name, o->name,
                  sv.avail * 1000u / VQ_RATE);
-            if (g_v.capture_want && g_dev_ops->rest(&dev, 0) == 0)
+            if (keep && g_dev_ops->rest(&dev, 0) == 0)
                 held = 1;
             else
                 g_dev_ops->close(&dev);
@@ -1573,7 +1604,7 @@ static void *play_main(void *arg)
             if (!empty_since)
                 empty_since = now;
             if (now - empty_since >= CLOSE_IDLE_MS * 1000u) {
-                if (g_v.capture_want && g_dev_ops->rest(&dev, 1) == 0)
+                if (keep && g_dev_ops->rest(&dev, 1) == 0)
                     held = 1;
                 else
                     g_dev_ops->drain_close(&dev);
@@ -1603,6 +1634,8 @@ static void *play_main(void *arg)
     }
     if (open || held)
         g_dev_ops->close(&dev);
+    if (sds)
+        g_v.sds_playing = 0;
     o->busy = 0;
     free(frag);
     free(acc);
@@ -1944,19 +1977,97 @@ static void mic_reset(struct mic_state *m)
     m->active = 0;
 }
 
-/* Which of FACBMIC's four voices is sent. Voice 1 (0-based; channel 2 in 1-based BMW speech config) carries the
- * microphone signal while the others are silent; if another unit differs, auto-switch when the selected voice
- * gives only zeros while another is active. */
-static int g_cap_voice = VQ_CAPTURE_VOICE;
+/* Of FACBMIC's four voices only voice 1 (0-based; channel 2 in 1-based BMW speech config) is ever sent: it is the
+ * microphone. Voice 2 is the internal amplifier's playback reference (prompts and speech), so sending it when voice 1 is
+ * silent would give the far end its own voice back. The others are only measured, for the log. */
+struct cap_voice_diag {
+    int seen;
+    int vmin[VQ_CAPTURE_VOICES], vmax[VQ_CAPTURE_VOICES];
+    int v2_play_peak, v2_idle_peak;
+};
 
-static void mic_stats(struct mic_state *m, const int peaks[VQ_CAPTURE_VOICES], int dev_open)
+static void cap_diag_reset(struct cap_voice_diag *d)
 {
+    int v;
+    d->seen = 0;
+    for (v = 0; v < VQ_CAPTURE_VOICES; v++) {
+        d->vmin[v] = 32767;
+        d->vmax[v] = -32768;
+    }
+    d->v2_play_peak = 0;
+    d->v2_idle_peak = 0;
+}
+
+static void cap_diag_add(struct cap_voice_diag *d, const int16_t *raw, int frames, int sds_playing)
+{
+    int i, v;
+    for (i = 0; i < frames; i++) {
+        for (v = 0; v < VQ_CAPTURE_VOICES; v++) {
+            int s = raw[i * VQ_CAPTURE_VOICES + v];
+            if (s < d->vmin[v])
+                d->vmin[v] = s;
+            if (s > d->vmax[v])
+                d->vmax[v] = s;
+            if (v == 2) {
+                int a = s < 0 ? -s : s;
+                if (sds_playing) {
+                    if (a > d->v2_play_peak)
+                        d->v2_play_peak = a;
+                } else {
+                    if (a > d->v2_idle_peak)
+                        d->v2_idle_peak = a;
+                }
+            }
+        }
+    }
+    if (frames > 0)
+        d->seen = 1;
+}
+
+static void cap_dev_stat_fmt(struct vq_dev *dev, char *buf, size_t cap)
+{
+#ifdef __QNX__
+    snd_pcm_channel_status_t st;
+    if (!dev || !dev->h) {
+        buf[0] = 0;
+        return;
+    }
+    memset(&st, 0, sizeof(st));
+    st.channel = SND_PCM_CHANNEL_CAPTURE;
+    if (A.status((snd_pcm_t *)dev->h, &st) < 0) {
+        snprintf(buf, cap, "; io-audio status err");
+        return;
+    }
+    snprintf(buf, cap, "; io-audio st=%d count=%d frag=%d scount=%lu overrun=%d",
+             (int)st.status, (int)st.count, (int)st.frag, (unsigned long)st.scount, (int)st.overrun);
+#else
+    (void)dev;
+    if (cap > 0)
+        buf[0] = 0;
+#endif
+}
+
+static void mic_stats(struct mic_state *m, const int peaks[VQ_CAPTURE_VOICES], int dev_open,
+                      const struct cap_voice_diag *diag, struct vq_dev *dev, unsigned long *xruns_last)
+{
+    unsigned long xruns = dev && xruns_last ? dev->xruns - *xruns_last : 0;
+    if (dev && xruns_last)
+        *xruns_last = dev->xruns;
     LOGI(TAG, "microphone: %lu packets sent (%lu failed), %lu with FACBMIC audio, %lu silence "
               "(no 0x31 or no FACBMIC); FACBMIC %s, peaks per voice %d/%d/%d/%d (voice %d is sent); its level: mean %d, rms %d, "
               "100 ms windows %d..%d, %lu of %lu samples clipped",
          m->sent, m->failed, m->live, m->silent, dev_open ? "open" : "not open", peaks[0],
-         peaks[1], peaks[2], peaks[3], g_cap_voice, m->count ? (int)(m->sum / (double)m->count) : 0,
+         peaks[1], peaks[2], peaks[3], VQ_CAPTURE_VOICE, m->count ? (int)(m->sum / (double)m->count) : 0,
          m->count ? (int)sqrt(m->sq / (double)m->count) : 0, (int)m->rms_min, (int)m->rms_max, m->clipped, m->count);
+    if (diag && diag->seen) {
+        char stbuf[96];
+        cap_dev_stat_fmt(dev_open ? dev : NULL, stbuf, sizeof(stbuf));
+        LOGI(TAG, "microphone voices (min..max): v0=%d..%d v1=%d..%d v2=%d..%d (FABSDS play=%d idle=%d) v3=%d..%d; "
+                  "HSCT 0x2e=%d(state=%d,ever=%d) phone_bt=%d; FACBMIC xruns=%lu%s",
+             diag->vmin[0], diag->vmax[0], diag->vmin[1], diag->vmax[1], diag->vmin[2], diag->vmax[2],
+             diag->v2_play_peak, diag->v2_idle_peak, diag->vmin[3], diag->vmax[3],
+             g_v.hsct_mic_listed, g_v.hsct_mic_state, g_v.hsct_mic_ever, g_v.hsct_bt, xruns, stbuf);
+    }
     mic_level_reset(m);
     aec_log(m);
 }
@@ -2004,11 +2115,11 @@ static void mic_feed(struct mic_state *m, int16_t *mono, int frames, int live, u
             LOGE(TAG, "microphone: %s %d Hz not supported (or no memory), nothing is sent", codec_str(codec), rate);
         else if (m->enc)
             LOGI(TAG, "microphone uplink: FACBMIC voice %d, 16000 -> %d Hz, 1 ch, Opus, %d samples (%.2f ms) per packet",
-                 g_cap_voice, rate, m->spp, m->spp * 1000.0 / rate);
+                 VQ_CAPTURE_VOICE, rate, m->spp, m->spp * 1000.0 / rate);
         else
             LOGI(TAG, "microphone uplink: FACBMIC voice %d, 16000 -> %d Hz, %d ch, LPCM, %d samples (%.2f ms, %d bytes) "
                       "per packet",
-                 g_cap_voice, rate, m->channels, m->spp, m->spp * 1000.0 / rate, m->spp * m->channels * 2);
+                 VQ_CAPTURE_VOICE, rate, m->channels, m->spp, m->spp * 1000.0 / rate, m->spp * m->channels * 2);
         /* Siri too (siri_mute): the phone keeps the microphone open while Siri speaks. */
         if (m->rs && m->spp >= 1)
             aec_start(m, !telephony);
@@ -2051,18 +2162,97 @@ static void mic_feed(struct mic_state *m, int16_t *mono, int frames, int live, u
     }
 }
 
+/* The CIC's microphone input and FPGA audio mux register 0x44 / reset / version as BMW's software set them,
+ * plus read-only speech environment facts (ASN program, SVS SWT marker, nosvs.on, SSE mic-sensitivity symlink,
+ * and HSCT 0x2e/phone status), for the log only. */
+#ifndef VQ_SWT0017_PATH
+#define VQ_SWT0017_PATH "/mnt/persistency/00170001.swt"
+#endif
+#ifndef VQ_BSD_LINK_PATH
+#define VQ_BSD_LINK_PATH "/etc/bmw_l6_sse_vr.bsd"
+#endif
+#ifdef __QNX__
+#include <devctl.h>
+#include <fcntl.h>
+static int sysreg_read_qnx(const char *path, unsigned *v)
+{
+    int rc, fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return errno;
+    rc = devctl(fd, 0x40040501, v, sizeof(*v), 0);
+    close(fd);
+    return rc;
+}
+static int (*g_sysreg_read)(const char *path, unsigned *v) = sysreg_read_qnx;
+#else
+static int sysreg_read_stub(const char *path, unsigned *v)
+{
+    (void)path; (void)v;
+    return -1;
+}
+static int (*g_sysreg_read)(const char *path, unsigned *v) = sysreg_read_stub;
+#endif
+static void sysreg_fmt(const char *path, int hex, char *buf, size_t cap)
+{
+    unsigned v = 0;
+    int rc = g_sysreg_read ? g_sysreg_read(path, &v) : -1;
+    if (rc == 0)
+        snprintf(buf, cap, hex ? "0x%02x" : "%u", v);
+    else
+        snprintf(buf, cap, "err(%d)", rc);
+}
+static void mic_input_log(void)
+{
+    char mic_en[16], navi_lp[16], amp_sel[16], tdm_en[16], mux_sds[16], mux_nav[16], dac_rst[16];
+    char ver_y[16], ver_m[16], ver_d[16], ver_c[16];
+    char bsd_raw[128];
+    const char *bsd = "none";
+    ssize_t blen;
+    int swt0017, nosvs;
+    sysreg_fmt("/dev/sysregs/MicMostEn", 0, mic_en, sizeof(mic_en));
+    sysreg_fmt("/dev/sysregs/Mux2NaviLp", 0, navi_lp, sizeof(navi_lp));
+    sysreg_fmt("/dev/sysregs/HuAmpSel", 0, amp_sel, sizeof(amp_sel));
+    sysreg_fmt("/dev/sysregs/TdmIfEn", 0, tdm_en, sizeof(tdm_en));
+    sysreg_fmt("/dev/sysregs/MuxSds", 0, mux_sds, sizeof(mux_sds));
+    sysreg_fmt("/dev/sysregs/MuxNav", 0, mux_nav, sizeof(mux_nav));
+    sysreg_fmt("/dev/sysregs/DacAdcRst", 0, dac_rst, sizeof(dac_rst));
+    sysreg_fmt("/dev/sysregs/FpgaVerYear", 1, ver_y, sizeof(ver_y));
+    sysreg_fmt("/dev/sysregs/FpgaVerMonth", 1, ver_m, sizeof(ver_m));
+    sysreg_fmt("/dev/sysregs/FpgaVerDay", 1, ver_d, sizeof(ver_d));
+    sysreg_fmt("/dev/sysregs/FpgaVerCode", 1, ver_c, sizeof(ver_c));
+    LOGI(TAG, "microphone input: MicMostEn=%s (1 MOST, 0/2 internal) Mux2NaviLp=%s HuAmpSel=%s TdmIfEn=%s "
+              "MuxSds=%s MuxNav=%s DacAdcRst=%s fpga=%s/%s/%s/%s",
+         mic_en, navi_lp, amp_sel, tdm_en, mux_sds, mux_nav, dac_rst, ver_y, ver_m, ver_d, ver_c);
+    swt0017 = access(VQ_SWT0017_PATH, F_OK) == 0 ? 1 : 0;
+    nosvs = access(CPL_NOSVS_ON, F_OK) == 0 ? 1 : 0;
+    blen = readlink(VQ_BSD_LINK_PATH, bsd_raw, sizeof(bsd_raw) - 1);
+    if (blen > 0) {
+        const char *slash;
+        bsd_raw[blen] = 0;
+        slash = strrchr(bsd_raw, '/');
+        bsd = slash ? slash + 1 : bsd_raw;
+    }
+    LOGI(TAG, "microphone env: asn=%d swt0017=%d nosvs=%d bsd=%s; HSCT 0x2e=%d(state=%d,ever=%d) phone_bt=%d",
+         g_v.asn, swt0017, nosvs, bsd, g_v.hsct_mic_listed, g_v.hsct_mic_state, g_v.hsct_mic_ever, g_v.hsct_bt);
+}
+
 static void *cap_main(void *arg)
 {
     struct vq_dev dev;
     struct mic_state m;
-    int open = 0, silent_blocks = 0, back_blocks = 0, peaks[VQ_CAPTURE_VOICES] = {0, 0, 0, 0};
-    int rested = 0, rest_failed = 0, read_wait = 100;
+    struct cap_voice_diag diag;
+    int open = 0, peaks[VQ_CAPTURE_VOICES] = {0, 0, 0, 0};
+    int rested = 0, rest_failed = 0, read_wait = 100, input_gen = -1;
+    unsigned hsct_seen = 0;
+    unsigned long xruns_last = 0;
     uint64_t retry_at = 0, next_tick = 0, last_data = 0, prepare_at = now_us() + AEC_PREPARE_MS * 1000u;
     int16_t *raw = malloc(16384), *mono = malloc(16384 / VQ_CAPTURE_VOICES);
     (void)arg;
     memset(&dev, 0, sizeof(dev));
     memset(&m, 0, sizeof(m));
+    cap_diag_reset(&diag);
     m.gen = -1;
+    hsct_seen = g_v.hsct_gen;
     if (!raw || !mono) {
         LOGE(TAG, "capture thread: no memory");
         free(raw);
@@ -2114,8 +2304,9 @@ static void *cap_main(void *arg)
             }
             if (rested) {
                 if (m.active) {
-                    mic_stats(&m, peaks, open);
+                    mic_stats(&m, peaks, open, &diag, &dev, &xruns_last);
                     memset(peaks, 0, sizeof(peaks));
+                    cap_diag_reset(&diag);
                     mic_feed(&m, mono, 0, 0, 0);   /* logs the end of the uplink */
                 }
                 voice_wait_until(seq, prepare_at);
@@ -2141,7 +2332,6 @@ static void *cap_main(void *arg)
             }
             frames = n / (2 * VQ_CAPTURE_VOICES);
             if (frames > 0) {
-                int bp[VQ_CAPTURE_VOICES], best = 0;
                 last_data = now;
                 live = g_v.out[VQ_OUT_SDS].conn;
                 for (v = 0; v < VQ_CAPTURE_VOICES; v++) {
@@ -2149,40 +2339,20 @@ static void *cap_main(void *arg)
                     int p = vq_peak(mono, frames);
                     if (live && g_v.mic_open && p > peaks[v])
                         peaks[v] = p;
-                    bp[v] = p;
-                    if (bp[v] > bp[best])
-                        best = v;
                 }
-                /* Only evaluate auto-switching during an active uplink under 0x31. When 0x31 is
-                 * released, the speech voice drops to zeros while other voices can keep residual
-                 * 1-LSB samples or playback leakage. */
                 if (live && g_v.mic_open) {
-                    if (g_cap_voice != VQ_CAPTURE_VOICE && bp[VQ_CAPTURE_VOICE] >= CAP_SWITCH_PEAK) {
-                        silent_blocks = 0;
-                        if (++back_blocks >= CAP_SWITCH_BLOCKS) {
-                            LOGW(TAG, "FACBMIC voice %d active again (peak %d): switching back from voice %d",
-                                 VQ_CAPTURE_VOICE, bp[VQ_CAPTURE_VOICE], g_cap_voice);
-                            g_cap_voice = VQ_CAPTURE_VOICE;
-                            back_blocks = 0;
-                        }
-                    } else {
-                        back_blocks = 0;
-                        if (bp[g_cap_voice] == 0 && bp[best] >= CAP_SWITCH_PEAK) {
-                            if (++silent_blocks >= CAP_SWITCH_BLOCKS) {
-                                LOGW(TAG, "FACBMIC voice %d gives only zeros, voice %d does not (peak %d): voice %d is sent from now",
-                                     g_cap_voice, best, bp[best], best);
-                                g_cap_voice = best;
-                                silent_blocks = 0;
-                            }
-                        } else {
-                            silent_blocks = 0;
-                        }
+                    cap_diag_add(&diag, raw, frames, g_v.sds_playing);
+                    if (input_gen != g_v.mic_gen) {
+                        input_gen = g_v.mic_gen;       /* once an uplink */
+                        hsct_seen = g_v.hsct_gen;
+                        mic_input_log();
+                    } else if (hsct_seen != g_v.hsct_gen) {
+                        hsct_seen = g_v.hsct_gen;
+                        LOGI(TAG, "microphone HSCT changed: 0x2e=%d(state=%d,ever=%d) phone_bt=%d",
+                             g_v.hsct_mic_listed, g_v.hsct_mic_state, g_v.hsct_mic_ever, g_v.hsct_bt);
                     }
-                } else {
-                    silent_blocks = 0;
-                    back_blocks = 0;
                 }
-                vq_take_voice(raw, frames, VQ_CAPTURE_VOICES, g_cap_voice, mono);
+                vq_take_voice(raw, frames, VQ_CAPTURE_VOICES, VQ_CAPTURE_VOICE, mono);
                 {
                     /* The block ends where what is still queued in the device begins. */
                     int q = g_dev_ops->queued(&dev);
@@ -2208,8 +2378,9 @@ static void *cap_main(void *arg)
             memset(mono, 0, sizeof(int16_t) * MIC_SILENCE_FRAMES);
         } else {
             if (m.active) {
-                mic_stats(&m, peaks, open);
+                mic_stats(&m, peaks, open, &diag, &dev, &xruns_last);
                 memset(peaks, 0, sizeof(peaks));
+                cap_diag_reset(&diag);
                 mic_feed(&m, mono, 0, 0, 0);   /* logs the end of the uplink */
             }
             {
@@ -2221,19 +2392,21 @@ static void *cap_main(void *arg)
             continue;
         }
         if (m.active && !g_v.mic_open) {
-            mic_stats(&m, peaks, open);     /* the whole uplink, also a short one */
+            mic_stats(&m, peaks, open, &diag, &dev, &xruns_last);     /* the whole uplink, also a short one */
             memset(peaks, 0, sizeof(peaks));
+            cap_diag_reset(&diag);
         }
         if (frames > 0)
             mic_feed(&m, mono, frames, live, slot);
         if (m.active && now >= m.stats_at) {
-            mic_stats(&m, peaks, open);
+            mic_stats(&m, peaks, open, &diag, &dev, &xruns_last);
             memset(peaks, 0, sizeof(peaks));
+            cap_diag_reset(&diag);
             m.stats_at = now + MIC_STATS_MS * 1000u;
         }
     }
     if (m.active)
-        mic_stats(&m, peaks, open);
+        mic_stats(&m, peaks, open, &diag, &dev, &xruns_last);
     if (open)
         g_dev_ops->close(&dev);
     mic_reset(&m);
@@ -2245,21 +2418,35 @@ static void *cap_main(void *arg)
 
 /* ======================= session ======================= */
 
+/* The Asian programs (Second is CicHighAsn*): the car's own navigation, Alpine's apnnav, opens FABNavi for each of its
+ * prompts and cannot while CarPlay holds it (its guidance's 0x58 is dropped after about 0.7 s and nothing is heard). There
+ * FABNavi is opened only for a prompt of CarPlay's and closed when that has played out. */
+#ifndef VQ_PROGRAM_DIR
+#define VQ_PROGRAM_DIR CIC_PROGRAM_DIR
+#endif
+
 int voice_start(void)
 {
     pthread_attr_t cap_attr;
-    int rc, i, made;
+    int rc, i, made, asn;
     if (g_v.started)
         return 0;
     g_v.streams = NULL;
+    asn = cic_asn_program(VQ_PROGRAM_DIR);
+    g_v.asn = asn;
+    g_v.sds_playing = 0;
+    g_v.hsct_mic_listed = -1;
+    g_v.hsct_mic_state = -1;
+    g_v.hsct_mic_ever = 0;
+    g_v.hsct_bt = -1;
     for (i = 0; i < VQ_OUTS; i++) {
         g_v.out[i].conn = 0;
         g_v.out[i].busy = 0;
         g_v.out[i].unavail_until = 0;
+        g_v.out[i].per_prompt = asn && g_v.out[i].index == VQ_OUT_NAV;
     }
     g_v.mic_open = 0;
     g_v.capture_want = 0;
-    g_cap_voice = VQ_CAPTURE_VOICE;
     said_reset();
 #ifdef __QNX__
     g_diag_done = 0;
@@ -2289,6 +2476,9 @@ int voice_start(void)
     g_v.started = 1;
     LOGI(TAG, "voice output and microphone ready (FABSDS under 0x31, FABNavi under 0x58, FACBMIC; card %d)",
          VQ_CARD);
+    if (asn)
+        LOGI(TAG, "FABNavi opened only for a prompt and closed after it (CicHighAsn program: the car's navigation "
+                  "opens it for its own prompts)");
     return 0;
 }
 

@@ -11,17 +11,36 @@
 #   CPL_DEFER_REBOOT  a file: when something changed, it is created and the CIC is not rebooted (the menu reboots
 #                     once, after the other plugin). Exit 86 when the install stopped on an error.
 #   CPL_SKIP_LOGS     set: the logs are not collected (the menu has done it).
-#   INST_STICK        where the menu found the stick.
+#   INST_STICK        the stick's folder, as the menu's launcher got it from the CIC.
+# Exit 79: no stick folder given, or no CPL folder in it.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
-# The stick: the install menu's (INST_STICK), else /fs/usb0. A CIC where the media side never links /fs/usb0 has the
-# stick only where vdev-medialaunch mounts it, /mnt/umass*: then the first USB mount with CPL.
-USB=
-for C in "$INST_STICK" /fs/usb0 /fs/usb[1-9] /mnt/umass*; do
-    [ -n "$C" ] && [ -d "$C/CPL" ] && USB=$C && break
-done
-[ -n "$USB" ] || exit 0
+# The stick: the install menu's (INST_STICK), else $1. The CIC's script launcher (proc_scriptlauncher) runs a decoded
+# copy of this script from /HBpersistence ($0 is no help) and passes the folder it found copie_scr.sh in, the stick's
+# own mount (/mnt/umass..., where vdev-medialaunch mounts it). Not a fixed path or a search: with two sticks in, that
+# could be the other one.
+USB=${INST_STICK:-$1}
+if [ -z "$USB" ] || [ ! -d "$USB" ]; then
+    # Nowhere on a stick to report it: the menu's INSTALL.TXT (this script's output there), else the CIC's /tmp
+    # (until it restarts) and stderr.
+    E="NO_STICK (\"$USB\" is not a folder: INST_STICK from the menu, else \$1 from the CIC's script launcher)"
+    if [ -n "$INST_STICK" ]; then
+        echo "$E"
+        [ -n "$CPL_PROGRESS" ] && echo "ERR CARPLAY: NO STICK - SEE INSTALL.TXT" >"$CPL_PROGRESS"
+    else
+        echo "$E" >>/tmp/cpl_no_stick.txt
+        echo "$E" >&2
+    fi
+    exit 79
+fi
+if [ ! -d "$USB/CPL" ]; then
+    E="NO_CPL (no CPL folder in $USB: copy the whole stick)"
+    echo "$E"
+    [ -n "$INST_STICK" ] || echo "$E" >"$USB/CPLINSTALL.TXT"
+    [ -n "$CPL_PROGRESS" ] && echo "ERR CARPLAY: NO CPL FOLDER - SEE INSTALL.TXT" >"$CPL_PROGRESS"
+    exit 79
+fi
 PAY="$USB/CPL"
 LOG="$USB/CPLINSTALL.TXT"
 PLUG=/mnt/EFS_RO/Hmi/data/ro/Plugins

@@ -20,8 +20,10 @@ enum {
     CPL_CLAMP_END,       /* end the session now (as Disconnect) */
     CPL_CLAMP_HOLD,      /* Clamp R off in a call: nothing until the call ends */
     CPL_CLAMP_WAIT,      /* Clamp R off: the session ends after the delay; pause the phone if it plays */
-    CPL_CLAMP_RESUME,    /* Clamp R on within the delay: the session stays; play again what was paused for it */
-    CPL_CLAMP_AGAIN      /* Clamp R on after a session this ended: connect again */
+    CPL_CLAMP_RESUME,    /* Clamp R on within the delay or the call that held it: the session stays; play again what was
+                            paused for it */
+    CPL_CLAMP_AGAIN,     /* Clamp R on after a session this ended: connect again */
+    CPL_CLAMP_DRIVE      /* Clamp R off -> on with no session (none ran, or it ended otherwise): a new drive, connect */
 };
 typedef struct CplClamp {
     int known;    /* a valid Clamp R was seen */
@@ -40,18 +42,19 @@ static int cpl_clamp_wait(CplClamp* c, long now, long delay_ms) {
 }
 
 /* A valid or invalid Clamp R from HmiMain. busy: a session runs; call: a call rings or is on in it. Only a change counts
- * (HmiMain sends the status again unchanged); the first valid value counts as a change. */
+ * (HmiMain sends the status again unchanged); the first valid value counts as a change. Clamp R on after it was seen off
+ * is a new drive, as the Combox connects the phone again at Clamp R on: with no session it asks for one (CPL_CLAMP_DRIVE),
+ * also when the CIC started with Clamp R off (unlocked, ignition off) or the last session ended by Disconnect. A first
+ * value of on is no drive: the CIC's start connects by itself. */
 static int cpl_clamp_seen(CplClamp* c, int value, int busy, int call, long now, long delay_ms) {
     int was_known = c->known, was_on = c->on;
     if (value != CPL_CLAMP_R_OFF && value != CPL_CLAMP_R_ON) return CPL_CLAMP_NONE;
     c->known = 1; c->on = value == CPL_CLAMP_R_ON;
     if (was_known && was_on == c->on) return CPL_CLAMP_NONE;
     if (c->on) {
-        c->held = 0;
-        if (c->waiting) { c->waiting = 0; return CPL_CLAMP_RESUME; }
-        if (!c->ended) return CPL_CLAMP_NONE;
-        c->ended = 0;
-        return CPL_CLAMP_AGAIN;
+        if (c->waiting || c->held) { c->waiting = 0; c->held = 0; return CPL_CLAMP_RESUME; }
+        if (c->ended) { c->ended = 0; return CPL_CLAMP_AGAIN; }
+        return was_known && !busy ? CPL_CLAMP_DRIVE : CPL_CLAMP_NONE;
     }
     if (!busy) return CPL_CLAMP_NONE;
     if (call) { c->held = 1; return CPL_CLAMP_HOLD; }
@@ -59,8 +62,8 @@ static int cpl_clamp_seen(CplClamp* c, int value, int busy, int call, long now, 
 }
 
 /* Now and then: the call that held Clamp R off is over (the delay starts), or the delay is over (the session ends). A
- * call during the delay holds it again. A session that ended meanwhile by itself (the phone went) is not connected again
- * at Clamp R on. */
+ * call during the delay holds it again. A session that ended meanwhile by itself (the phone went) leaves nothing to end;
+ * Clamp R on is then a new drive (CPL_CLAMP_DRIVE). */
 static int cpl_clamp_tick(CplClamp* c, int busy, int call, long now, long delay_ms) {
     if (!c->held && !c->waiting) return CPL_CLAMP_NONE;
     if (!busy) { c->held = 0; c->waiting = 0; return CPL_CLAMP_NONE; }
@@ -74,6 +77,10 @@ static int cpl_clamp_tick(CplClamp* c, int busy, int call, long now, long delay_
     c->waiting = 0; c->ended = 1;
     return CPL_CLAMP_END;
 }
+
+/* 1: Clamp R is known to be off. No automatic start then, as the Combox takes no service request with Clamp R off; the
+ * next Clamp R on starts it (CPL_CLAMP_DRIVE). Not known yet (no valid value since the CIC started): 0, starts go on. */
+static int cpl_clamp_off(const CplClamp* c) { return c->known && !c->on; }
 
 /* Connect or Disconnect pressed: the user decides from here on; nothing is ended or connected for an earlier Clamp R. */
 static void cpl_clamp_user(CplClamp* c) { c->held = 0; c->waiting = 0; c->ended = 0; }
