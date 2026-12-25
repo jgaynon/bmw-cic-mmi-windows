@@ -292,6 +292,52 @@ static size_t build_eapol_frame(uint16_t key_info, uint16_t key_len, uint64_t re
     return total;
 }
 
+static size_t build_m1(const struct ap_wpa2 *w, uint8_t *out, size_t out_cap)
+{
+    return build_eapol_frame((uint16_t)(KI_VER_AES | KI_PAIRWISE | KI_ACK), 16, w->replay_cnt, w->anonce, NULL, 0,
+                             NULL, out, out_cap);
+}
+
+/* M3 with w->replay_cnt: RSN IE (22B) + GTK KDE (24B) + 0xDD padding to 8B multiple (48B), wrapped with the KEK. 0 on
+ * error. */
+static size_t build_m3(const struct ap_wpa2 *w, uint8_t *out_eapol, size_t out_cap)
+{
+    uint8_t kd[64], wrapped[72];
+    size_t o = 0;
+    memcpy(kd + o, w->rsn_ie, w->rsn_ie_len);
+    o += w->rsn_ie_len;
+    /* GTK KDE: 0xDD, len=22, OUI 00-0F-AC, type=1 (GTK), keyid|tx=0, rsvd=0, GTK[16] */
+    kd[o++] = 0xdd;
+    kd[o++] = 22;
+    kd[o++] = 0x00;
+    kd[o++] = 0x0f;
+    kd[o++] = 0xac;
+    kd[o++] = 0x01;
+    kd[o++] = w->gtk_key_idx & 0x03u;
+    kd[o++] = 0x00;
+    memcpy(kd + o, w->gtk, WPA2_GTK_LEN);
+    o += WPA2_GTK_LEN;
+    if (o & 7u) {
+        kd[o++] = 0xdd;
+        while (o & 7u)
+            kd[o++] = 0x00;
+    }
+    size_t nblk = o / 8u;
+    if (ap_wpa2_aes_key_wrap(w->ptk + 16, kd, nblk, wrapped) != 0)
+        return 0;
+    return build_eapol_frame(
+        (uint16_t)(KI_VER_AES | KI_PAIRWISE | KI_INSTALL | KI_ACK | KI_MIC | KI_SECURE | KI_ENC_DATA), 16,
+        w->replay_cnt, w->anonce, wrapped, (nblk + 1u) * 8u, w->ptk, out_eapol, out_cap);
+}
+
+size_t ap_wpa2_resend(struct ap_wpa2 *w, uint8_t *out_eapol, size_t out_cap)
+{
+    if (!w || !out_eapol || (w->state != WPA2_WAIT_M2 && w->state != WPA2_WAIT_M4))
+        return 0;
+    w->replay_cnt++;
+    return w->state == WPA2_WAIT_M2 ? build_m1(w, out_eapol, out_cap) : build_m3(w, out_eapol, out_cap);
+}
+
 size_t ap_wpa2_start(struct ap_wpa2 *w, const uint8_t sta_mac[6],
                      const uint8_t anonce[WPA2_NONCE_LEN], uint8_t *out_eapol, size_t out_cap)
 {
@@ -300,9 +346,9 @@ size_t ap_wpa2_start(struct ap_wpa2 *w, const uint8_t sta_mac[6],
     memcpy(w->sta_mac, sta_mac, 6);
     memcpy(w->anonce, anonce, WPA2_NONCE_LEN);
     w->replay_cnt++;
+    w->replay_first = w->replay_cnt;
     w->state = WPA2_WAIT_M2;
-    return build_eapol_frame((uint16_t)(KI_VER_AES | KI_PAIRWISE | KI_ACK), 16, w->replay_cnt,
-                             w->anonce, NULL, 0, NULL, out_eapol, out_cap);
+    return build_m1(w, out_eapol, out_cap);
 }
 
 int ap_wpa2_handle_eapol(struct ap_wpa2 *w, const uint8_t *eapol, size_t len, uint8_t *out_eapol,
@@ -326,9 +372,9 @@ int ap_wpa2_handle_eapol(struct ap_wpa2 *w, const uint8_t *eapol, size_t len, ui
         return 0;
     if ((ki & KI_MIC) == 0 || (ki & KI_ACK) != 0)
         return 0;
-    if (replay != w->replay_cnt) {
-        LOGW(TAG, "EAPOL replay mismatch (got %llu want %llu)", (unsigned long long)replay,
-             (unsigned long long)w->replay_cnt);
+    if (replay < w->replay_first || replay > w->replay_cnt) {
+        LOGW(TAG, "EAPOL replay mismatch (got %llu want %llu..%llu)", (unsigned long long)replay,
+             (unsigned long long)w->replay_first, (unsigned long long)w->replay_cnt);
         return 0;
     }
 
@@ -345,36 +391,12 @@ int ap_wpa2_handle_eapol(struct ap_wpa2 *w, const uint8_t *eapol, size_t len, ui
         memcpy(w->snonce, k + 13, 32);
         memcpy(w->ptk, ptk, WPA2_PTK_LEN);
         w->replay_cnt++;
+        w->replay_first = w->replay_cnt;
         w->state = WPA2_WAIT_M4;
 
-        /* Build M3 Key Data: RSN IE (22B) + GTK KDE (24B) + 0xDD padding to 8B multiple (48B). */
-        uint8_t kd[64], wrapped[72];
-        size_t o = 0;
-        memcpy(kd + o, w->rsn_ie, w->rsn_ie_len);
-        o += w->rsn_ie_len;
-        /* GTK KDE: 0xDD, len=22, OUI 00-0F-AC, type=1 (GTK), keyid|tx=0, rsvd=0, GTK[16] */
-        kd[o++] = 0xdd;
-        kd[o++] = 22;
-        kd[o++] = 0x00;
-        kd[o++] = 0x0f;
-        kd[o++] = 0xac;
-        kd[o++] = 0x01;
-        kd[o++] = w->gtk_key_idx & 0x03u;
-        kd[o++] = 0x00;
-        memcpy(kd + o, w->gtk, WPA2_GTK_LEN);
-        o += WPA2_GTK_LEN;
-        if (o & 7u) {
-            kd[o++] = 0xdd;
-            while (o & 7u)
-                kd[o++] = 0x00;
-        }
-        size_t nblk = o / 8u;
-        if (ap_wpa2_aes_key_wrap(w->ptk + 16, kd, nblk, wrapped) != 0)
+        size_t m3_len = build_m3(w, out_eapol, out_cap);
+        if (!m3_len)
             return -1;
-        size_t m3_len = build_eapol_frame(
-            (uint16_t)(KI_VER_AES | KI_PAIRWISE | KI_INSTALL | KI_ACK | KI_MIC | KI_SECURE |
-                       KI_ENC_DATA),
-            16, w->replay_cnt, w->anonce, wrapped, (nblk + 1u) * 8u, w->ptk, out_eapol, out_cap);
         LOGI(TAG, "WPA2 M2 verified; sending M3 (%u B)", (unsigned)m3_len);
         return (int)m3_len;
     }

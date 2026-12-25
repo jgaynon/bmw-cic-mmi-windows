@@ -60,6 +60,17 @@ int bt_stack_page_bonded(struct bt_stack *bt, int force);
 /* Drops the active RFCOMM/ACL connection (e.g. after AirPlay iAP2 tunnel is up). */
 void bt_stack_drop_link(struct bt_stack *bt);
 
+/* The phone that ran CarPlay left it (its Wi-Fi dropped, it walked away): call it back over Bluetooth, which is what
+ * makes an iPhone that is still or again on our Wi-Fi start CarPlay. peer_mac: that phone ("AA:BB:..."); only it is
+ * called, with the usual back-off when it does not answer, unless a phone was picked on the Phones page (that one
+ * then goes first, the order as usual). Unknown or NULL: the calling order. force 0 leaves a phone marked manually
+ * disconnected alone; force 1 (Connect pressed) clears those marks and the hold-off below. Nothing while a link is up,
+ * a call is out, "add a phone" runs, CarPlay holds a phone, a pairing code is on the screen, or calls are held off.
+ * 0 if a call is due now, -1 if not. */
+int bt_stack_recall(struct bt_stack *bt, const char *peer_mac, int force);
+/* off 1: no call goes out by itself (the car is being switched off) until off 0; one that falls due meanwhile waits. */
+void bt_stack_recall_hold(struct bt_stack *bt, int off);
+
 /* Reconnect policy: suppress auto-paging for peer_mac until cleared or reboot. */
 void bt_stack_mark_manual_disconnect(struct bt_stack *bt, const char *peer_mac);
 void bt_stack_clear_manual_disconnect(struct bt_stack *bt);

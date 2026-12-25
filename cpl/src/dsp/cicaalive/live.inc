@@ -295,7 +295,6 @@ static void nt_report(void)       /* every 5 s */
 
 /* ---------------- video-only clock wait ---------------- */
 #define VO_CLOCK_WAIT_US 2000000u        /* no DSP clock this long after the first IDR: vonly.err.no_clock -> new session */
-static unsigned g_vo_noclock;            /* DSP sessions whose clock did not start (process lifetime) */
 
 /* ---------------- catch-up / frame dropping (option vpics=N) ----------------
  * When heavy scenes temporarily take longer to decode than the incoming frame interval, keeping only a
@@ -491,9 +490,8 @@ static int live_once(ring_hdr *r, uint32_t vlead)
         }
         if (last_it && pic_sent && now - last_it > g_lat.gap_max) g_lat.gap_max = (uint32_t)(now - last_it);   /* loop stall */
         last_it = now;
-        /* DSP debug level management: each DSP session opens at level 100 (dsp_open), the only level at
-           which DSP 2356132 prints AVPipeReady/StartRefClk. Level 100 is held for 1 s after the clock is
-           known (at most 10 s after clock start), then lowered to cb_want_level(now): g_dbglvl while the
+        /* DSP debug level management: the level a DSP session opens at (dsp_open) is held for 1 s after the clock
+           is known (at most 10 s after clock start), then set to cb_want_level(now): g_dbglvl while the
            clock block drives the clock, or at least 80 while ref lines drive it (or during dbgburst).
            Every SetDbgLvl carries byte 1 = DBG_OPT because the DSP rewrites dbg_option_mask each time. */
         if (g_clk && !dbg_low && ((g_clk_tu && now - g_clk_tu_at > 1000000u) || now - g_clk_us > 10000000u)) {

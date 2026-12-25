@@ -92,7 +92,7 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
 /* 0x1D01 IdentificationInformation, wired variant. */
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *config,
                                      int with_location);
-/* 0xFFFB LocationInformation: parameter 0 is the NMEA text. */
+/* 0xFFFB LocationInformation: parameter 0 is one NMEA sentence. */
 void iap2_build_location(struct iap2_buf *b, const char *nmea);
 /* 0xAA01 AuthenticationCertificate: parameter 0 is the certificate file. */
 void iap2_build_certificate(struct iap2_buf *b, const uint8_t *certificate, size_t len);

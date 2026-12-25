@@ -107,6 +107,7 @@ enum ap_sta_gone {
     AP_STA_GONE_BY_STA = 1,   /* it sent Deauthentication or Disassociation */
     AP_STA_GONE_IDLE = 2,     /* nothing heard from it for cfg.sta_idle_timeout_ms */
     AP_STA_GONE_REPLACED = 3, /* another station associated after it had gone quiet (see AP_STA_QUIET_MS) */
+    AP_STA_GONE_HANDSHAKE = 4, /* it did not answer the WPA2 handshake, sent AP_EAPOL_SENDS times */
 };
 const char *ap_sta_gone_text(int why);
 
@@ -158,6 +159,7 @@ struct ap_mlme {
     uint8_t class3_mac[6];      /* the last station not associated that sent data and was deauthenticated */
     uint64_t class3_ms;         /* when */
     uint64_t last_eapol_tx_ms;
+    unsigned eapol_sends;       /* times the handshake message waiting for its answer was sent */
     uint16_t tx_seq;
     uint64_t tx_pn_unicast;
     uint64_t tx_pn_group;

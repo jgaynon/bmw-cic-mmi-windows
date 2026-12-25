@@ -33,6 +33,7 @@
       <raAction id="521" />
       <raAction id="522" />
       <raAction id="525" />
+      <raAction id="526" />
       <hmiAction id="523" target="600" />
     </actions>
     <models>
@@ -55,12 +56,14 @@
       <raDataModel id="552" />
       <raDataModel id="553" />
       <raDataModel id="554" />
+      <raDataModel id="555" />
       <raBoolModel id="560" value="FALSE" />
       <raBoolModel id="561" value="FALSE" />
       <raBoolModel id="562" value="FALSE" />
       <raBoolModel id="563" value="FALSE" />
       <raBoolModel id="564" value="FALSE" />
       <raBoolModel id="565" value="FALSE" />
+      <raBoolModel id="566" value="FALSE" />
       <raDataModel id="636" />
       <raDataModel id="637" />
       <raDataModel id="639" />
@@ -92,6 +95,7 @@
         <components>
           <checkbox id="602" action="521" model="560" textModel="551" />
           <checkbox id="603" action="522" model="561" textModel="552" />
+          <checkbox id="606" action="526" model="566" textModel="555" />
           <button id="605" action="525" text="Dark mode" model="554" />
           <label id="604" text="" model="553">
             <properties><property id="2" value="false" /></properties>

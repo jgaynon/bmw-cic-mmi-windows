@@ -474,6 +474,13 @@ static int cb_came(void *user)
     return w->cfg.airplay_came ? w->cfg.airplay_came(w->cfg.user) : 0;
 }
 
+static void cb_ctrl_unpublished(void *user)
+{
+    struct cp_wireless *w = user;
+    if (w->cfg.on_ctrl_unpublished)
+        w->cfg.on_ctrl_unpublished(w->cfg.user);
+}
+
 static void cb_progress(void *user, const char *text)
 {
     struct cp_wireless *w = user;
@@ -997,6 +1004,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     ccfg.has_address = cb_has_address;
     ccfg.came = cb_came;
     ccfg.on_progress = cb_progress;
+    ccfg.unpublished = cb_ctrl_unpublished;
     ccfg.user = w;
     w->ctrl = cp_ctrl_start(&ccfg);
     if (!w->dhcpd || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
@@ -1128,6 +1136,17 @@ int cp_wireless_dongle_gone(const struct cp_wireless *w) { return w ? w->rx_ende
 int cp_wireless_page_phone(struct cp_wireless *w, int force)
 {
     return (w && w->bt) ? bt_stack_page_bonded(w->bt, force) : -1;
+}
+
+int cp_wireless_recall(struct cp_wireless *w, const char *peer_mac, int force)
+{
+    return (w && w->bt) ? bt_stack_recall(w->bt, peer_mac, force) : -1;
+}
+
+void cp_wireless_recall_hold(struct cp_wireless *w, int off)
+{
+    if (w && w->bt)
+        bt_stack_recall_hold(w->bt, off);
 }
 
 void cp_wireless_drop_bt(struct cp_wireless *w)

@@ -37,6 +37,9 @@ struct cp_wireless_cfg {
     /* Whether the phone is connected to AirPlay: until it is, it is asked to connect (net/cp_ctrl.h). NULL: never. */
     int (*airplay_came)(void *user);
     void (*on_progress)(void *user, const char *text); /* for the screen, from the join to AirPlay */
+    /* The phone is on our Wi-Fi without _carplay-ctrl._tcp (net/cp_ctrl.h cfg.unpublished). On cp_ctrl's thread. May be
+     * NULL. */
+    void (*on_ctrl_unpublished)(void *user);
     /* Non-zero once the start is no longer wanted: cp_wireless_start looks at it between its steps (the longest takes
      * some 2.5 s), undoes what it did and returns NULL. May be NULL. */
     int (*cancelled)(void);
@@ -72,6 +75,9 @@ const char *cp_wireless_ipv6(const struct cp_wireless *w);
 int cp_wireless_channel(const struct cp_wireless *w);
 
 int cp_wireless_page_phone(struct cp_wireless *w, int force);
+/* bt_stack_recall / bt_stack_recall_hold (bt/bt_stack.h). */
+int cp_wireless_recall(struct cp_wireless *w, const char *peer_mac, int force);
+void cp_wireless_recall_hold(struct cp_wireless *w, int off);
 void cp_wireless_drop_bt(struct cp_wireless *w);
 void cp_wireless_mark_manual_disconnect(struct cp_wireless *w, const char *peer_mac);
 void cp_wireless_clear_manual_disconnect(struct cp_wireless *w);

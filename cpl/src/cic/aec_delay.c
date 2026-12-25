@@ -31,6 +31,8 @@
 #define MHI (KHI / N1)              /* 486 */
 #define MBAND (MHI - MLO + 1)       /* 449: bins per row in [KLO, KHI], stored sequentially per row */
 #define REF_RMS_MIN 150.0f          /* the reference must carry sound in the window */
+#define MIC_RANGE_MIN 2.0f          /* the microphone must move by this much in the window: a dead one (zeros, or one
+                                       constant value) has only the transform's rounding, which looks like an echo at 0 ms */
 #define CONF_MIN 8.0f               /* peak over mean |correlation|: typically 11..60 on far-end speech windows */
 #define AGREE 16                    /* 4 ms: two estimates this close agree */
 #define CONF_ONE 14.0f              /* not found yet: accept a single high-confidence estimate immediately rather than
@@ -276,12 +278,29 @@ static void pack_half(struct aec_delay *d, int r1, int r2, float *z1, float *z2)
 }
 
 /* Correlation over the window; 1 when an estimate was made. */
+/* Whether the microphone's samples in the window are all (nearly) the same value. */
+static int mic_flat(const struct aec_delay *d)
+{
+    float lo = d->win[0].re, hi = lo;
+    int i;
+    for (i = 1; i < d->filled; i++) {
+        const float v = d->win[i].re;
+        if (v < lo)
+            lo = v;
+        else if (v > hi)
+            hi = v;
+        if (hi - lo >= MIC_RANGE_MIN)
+            return 0;
+    }
+    return 1;
+}
+
 static int estimate(struct aec_delay *d)
 {
     float e = d->ref_e[0] + d->ref_e[1] + d->ref_e[2] + d->ref_e[3];
     float peak = -1e30f, mean = 0;
     int r, p, best = 0;
-    if (sqrtf(e / WIN) < REF_RMS_MIN) {
+    if (sqrtf(e / WIN) < REF_RMS_MIN || mic_flat(d)) {
         d->quiet++;
         return 0;
     }

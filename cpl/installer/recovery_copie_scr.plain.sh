@@ -12,14 +12,17 @@
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
-# The stick: /fs/usb0. A CIC where the media side never links it has the stick only where vdev-medialaunch mounts it,
-# /mnt/umass*: then the first USB mount with copie_scr.sh. Not $0's folder: the CIC runs a decoded copy from
-# /HBpersistence, which has a copie_scr.sh too.
-USB=
-for C in /fs/usb0 /fs/usb[1-9] /mnt/umass*; do
-    [ -f "$C/copie_scr.sh" ] && USB=$C && break
-done
-[ -n "$USB" ] || exit 0
+# The stick: $1. The CIC's script launcher (proc_scriptlauncher) runs a decoded copy of this script from
+# /HBpersistence ($0 is no help) and passes the folder it found copie_scr.sh in, the stick's own mount (/mnt/umass...,
+# where vdev-medialaunch mounts it). Not a fixed path or a search: with two sticks in, that could be the other one.
+USB=$1
+if [ -z "$USB" ] || [ ! -f "$USB/copie_scr.sh" ]; then
+    # Not the stick's folder: nowhere on a stick to report it, so the CIC's /tmp (until it restarts) and stderr.
+    E="NO_STICK (\$1 \"$USB\" has no copie_scr.sh: run by the CIC's script launcher, it is the stick's folder)"
+    echo "$E" >>/tmp/cplrecovery_no_stick.txt
+    echo "$E" >&2
+    exit 79
+fi
 LOG="$USB/CPLRECOVERY.TXT"
 PLUG=/mnt/EFS_RO/Hmi/data/ro/Plugins
 CTARGET="$PLUG/CPL"

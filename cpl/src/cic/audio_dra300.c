@@ -714,6 +714,30 @@ static void open_failed(struct dra_out *d, uint64_t now, uint64_t *retry_at, con
 
 /* ---------------- access units to the DSP's decoder (d->lock held) ---------------- */
 
+/* d->lock held: why the DSP consumed nothing, as far as its answer and the writer tell (one line, at the failure). */
+static void aac_stall_detail(const struct dra_out *d, const struct dra300_pcm_stats *st, uint64_t now)
+{
+    const struct dra_aac *q = d->aac;
+    const uint32_t kept = q->sent_n < DRA_AAC_AHEAD_UNITS ? q->sent_n : DRA_AAC_AHEAD_UNITS;
+    uint32_t k, bytes = 0, packs = 0, small = 0xffffffffu, big = 0;
+    for (k = 1; k <= kept; k++) {   /* the newest units sent since the START or flush */
+        const uint32_t size = q->sent_size[(q->sent_n - k) % DRA_AAC_SLOTS];
+        bytes += size;
+        packs += DRA300_PACK_HDR + ((size + 3u) & ~3u) + q->sent_pad[(q->sent_n - k) % DRA_AAC_SLOTS];
+        small = size < small ? size : small;
+        big = size > big ? size : big;
+    }
+    LOGW(TAG, "[audio-dra300.aac_stall] DSP: level %u, consumed %u, decoded %u, output %d, %d buffers with it (%u B), "
+              "its range +%u; sent since the START or flush %lu units %llu B (%s), not consumed %lld B; the newest %u: %u B "
+              "(%u..%u), %u B in packs and zeros; ahead %u ms, queued %u ms, %s, %llu ms since the START or flush",
+         (unsigned)st->dsp_level, (unsigned)st->dsp_consumed, (unsigned)st->dsp_decoded, st->audio_out,
+         st->buffers_with_dsp, (unsigned)st->with_dsp_bytes, (unsigned)(st->stream_bytes % DRA300_RANGE),
+         (unsigned long)q->sent_n, (unsigned long long)q->sent_bytes, q->cons_set ? "base taken" : "no base",
+         q->cons_set ? (long long)q->sent_bytes - (long long)(uint32_t)(st->dsp_consumed - q->cons_base) : -1ll, kept,
+         bytes, kept ? small : 0u, big, packs, dra_aac_ahead_us(q, now) / 1000u, dra_aac_level_us(q) / 1000u,
+         q->playing ? "played" : "not seen to play", (unsigned long long)((now - q->flushed_at) / 1000u));
+}
+
 /* d->lock held, let go meanwhile. NULL, or why the session is lost. Updates *nowp. */
 static const char *aac_query(struct dra_out *d, uint64_t *nowp)
 {
@@ -732,6 +756,7 @@ static const char *aac_query(struct dra_out *d, uint64_t *nowp)
     d->query_misses = 0;
     switch (dra_aac_time_info(d->aac, &st, *nowp)) {
     case DRA_AAC_STALLED:
+        aac_stall_detail(d, &st, *nowp);
         return "it has units and consumes none";
     case DRA_AAC_DROPPED:
         if (d->aac->dsp_drops <= 5 || d->aac->dsp_drops % 50 == 0)

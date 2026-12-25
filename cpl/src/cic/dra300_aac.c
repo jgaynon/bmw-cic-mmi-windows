@@ -298,7 +298,10 @@ enum dra_aac_health dra_aac_time_info(struct dra_aac *q, const struct dra300_pcm
     q->query_at = now_us;
     if (q->answers++ && st->dsp_consumed != q->last_consumed)
         q->consuming = 1;
-    if (st->dsp_consumed != q->last_consumed || !st->dsp_level)
+    /* No progress: units in its input, or sent and not in it yet (a buffer with it, a range not full), and none of them
+     * consumed. An empty input with units waiting outside it counts: with no input it decodes nothing, so its count
+     * stands as long as they wait, and only this check ends that. */
+    if (st->dsp_consumed != q->last_consumed || (!st->dsp_level && !buf_bytes))
         q->progress_at = now_us;
     else if (now_us - q->progress_at >= NO_PROGRESS_US)
         return DRA_AAC_STALLED;

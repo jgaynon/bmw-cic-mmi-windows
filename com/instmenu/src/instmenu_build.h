@@ -88,10 +88,26 @@ static int im_build_name_at(const unsigned char *b, im_u32 n, char *out, unsigne
     return 1;
 }
 
+/* n bytes at a into buf: in one read, or, when that does not give them all, page by page, a page that cannot be read
+ * left 0xff (not printable, so no name runs through it). The number of bytes read. */
+static im_u32 im_build_read(const im_io *io, im_u32 a, unsigned char *buf, im_u32 n) {
+    im_u32 p, plen, got = 0;
+    if (io->rd(io->ctx, a, buf, n) == (int)n) return n;
+    for (p = 0; p < n; p += plen) {
+        plen = IM_PAGE - ((a + p) & (IM_PAGE - 1));
+        if (plen > n - p) plen = n - p;
+        if (io->rd(io->ctx, a + p, buf + p, plen) == (int)plen) got += plen;
+        else memset(buf + p, 0xff, plen);
+    }
+    return got;
+}
+
 /* The build's name as HmiMain at base carries it, from the file-backed part of its PT_LOAD segments: IM_OK and the name
  * in out, IM_ERR_SYMBOL if none is there, IM_ERR_READ / IM_ERR_ELF if the headers cannot be read. The name is near the
- * end of the code or the start of the data in every build seen (0835C, 0920E, 0947B, 1019C, 1121A, 1143A): the
- * segments are searched last first, each from its end, so a few MB are read, not all 15. */
+ * end of the code or the start of the data in every build seen (0835C, 0846A, 0920E, 0947B, 1019C, 1121A, 1123S,
+ * 1143A): the segments are searched last first, each from its end, so a few MB are read, not all 15. A 64 KB read
+ * that HmiMain's memory does not give whole is read again page by page, as the controller search does: in a car on
+ * 1123S the search found no name in memory, while it finds it in the same HmiMain file. */
 static int im_build_name(const im_io *io, im_u32 base, char *out, unsigned outsz) {
     static unsigned char buf[IM_BUILD_CHUNK + IM_BUILD_NAME_MAX];
     unsigned char ph[32];
@@ -110,7 +126,7 @@ static int im_build_name(const im_io *io, im_u32 base, char *out, unsigned outsz
             im_u32 from = a - start > IM_BUILD_CHUNK ? a - IM_BUILD_CHUNK : start, n, j;
             /* IM_BUILD_NAME_MAX past this chunk too: a name across the edge is found whole */
             n = (end - a < IM_BUILD_NAME_MAX ? end - a : IM_BUILD_NAME_MAX) + (a - from);
-            if (io->rd(io->ctx, from, buf, n) != (int)n) break; /* that part of the segment cannot be read */
+            if (!im_build_read(io, from, buf, n)) break; /* that part of the segment cannot be read */
             for (j = 0; j < a - from && j + 5 <= n; j++)
                 if (buf[j] == 'C' && !memcmp(buf + j, "CIC_L", 5) && im_build_name_at(buf + j, n - j, out, outsz))
                     return IM_OK;

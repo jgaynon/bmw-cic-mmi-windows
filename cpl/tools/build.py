@@ -192,21 +192,44 @@ def run_dsp_build(image):
     return r.returncode
 
 
+def sha256(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def blob_inputs(image):
+    """SHA-256 over all that decides a decoder blob: com/c64avc's sources and scripts, the TI compiler, the image, its
+    stock file and dsp_build.sh's flags. Contents only: dates and paths outside the repo do not count."""
+    if not os.environ.get('TI_CGT'):
+        raise SystemExit('set TI_CGT to the TI C6000 7.4.24 compiler (or use --no-blob)')
+    cgt = Path(os.environ['TI_CGT'])
+    lines = [f'IMAGE={image}'] + [f'{v}={os.environ.get(v, "")}' for v in ('INT_THRESHOLD', 'EXTRA_CFLAGS')]
+    for base, subs in ((DSP, ('src', 'shim', 'scripts')), (cgt, ('bin', 'include', 'lib'))):
+        for f in sorted(f for sub in subs for f in (base / sub).rglob('*')):
+            if f.is_file() and '__pycache__' not in f.parts:
+                lines.append(f'{f.relative_to(base).as_posix()} {sha256(f)}')
+    stock = os.environ.get(f'STOCK_IMAGE_{image}') or os.environ.get('STOCK_IMAGE')
+    for name, f in (('stock', stock), ('RTS_HELPERS', os.environ.get('RTS_HELPERS'))):
+        lines.append(f'{name} {sha256(Path(f)) if f and Path(f).is_file() else f}')
+    return hashlib.sha256('\n'.join(lines).encode()).hexdigest()
+
+
 def h264_blob(image='2356132'):
-    """com/c64avc's blob for a DSP image in the file format dspload reads; build it if it is stale."""
+    """com/c64avc's blob for a DSP image in the file format dspload reads. Built again unless blob.sha256, written after
+    the last build here, has the hash of today's inputs and of the blob and map that are there."""
     d = 'dsp-c64avc' if image == '2356132' else f'dsp-{image}-c64avc'
-    blob, bmap = DSP_BUILD / d / 'blob.bin', DSP_BUILD / d / 'blob.map'
-    srcs = [f for sub in ('src', 'shim', 'scripts') for f in (DSP / sub).rglob('*')
-            if f.is_file() and '__pycache__' not in f.parts]
-    newest = max(f.stat().st_mtime for f in srcs)
-    if blob.exists() and blob.stat().st_mtime > newest:
-        print(f'== dsp-c64avc ({image}): {blob} is newer than its sources, not rebuilt', flush=True)
+    blob, bmap, stamp = (DSP_BUILD / d / f for f in ('blob.bin', 'blob.map', 'blob.sha256'))
+    inputs = blob_inputs(image)
+    state = lambda: f'inputs {inputs}\nblob.bin {sha256(blob)}\nblob.map {sha256(bmap)}\n'
+    if all(f.is_file() for f in (blob, bmap, stamp)) and stamp.read_text() == state():
+        print(f'== dsp-c64avc ({image}): unchanged (inputs {inputs[:12]}), not rebuilt', flush=True)
     else:
         print(f'== dsp-c64avc ({image}, scripts/dsp_build.sh)', flush=True)
+        stamp.unlink(missing_ok=True)      # a build that fails leaves no stamp
         if run_dsp_build(image) != 0:
             raise SystemExit('dsp-c64avc build failed (or use --no-blob for a stick without the H.264 blob)')
-    if not blob.exists() or not bmap.exists():
-        raise SystemExit(f'H.264 blob missing: {blob} / {bmap} (or use --no-blob)')
+        if not blob.exists() or not bmap.exists():
+            raise SystemExit(f'H.264 blob missing: {blob} / {bmap} (or use --no-blob)')
+        stamp.write_text(state())
     data = blob.read_bytes()
     w = lambda off: struct.unpack_from('<I', data, off)[0]
     if len(data) < 0x24 or len(data) % 4 or w(0) != BLOB_HDR_MAGIC:

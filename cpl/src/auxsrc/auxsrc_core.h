@@ -498,8 +498,10 @@ static const unsigned char ax_nosvs_body[60] = {
 static const unsigned char ax_nosvs_c1[4] = {0x38, 0x75, 0x09, 0x00};
 static const unsigned char ax_nosvs_c2[4] = {0x79, 0xb0, 0x00, 0x00};
 static const char ax_nosvs_path[] = "/mnt/persistency/00170001.swt";
-/* The file isSpeechActivatedBySwt() is pointed at when nosvs.on names none */
-#define AX_NOSVS_DEFAULT_NAME "/mnt/persistency/00190001.swt"
+/* The file isSpeechActivatedBySwt() is pointed at when nosvs.on names none
+ * (matches CPL_NOSVS_ON in cpl_paths.h; guaranteed to exist whenever CPPlugin
+ * spawns auxsrc nosvs). */
+#define AX_NOSVS_DEFAULT_NAME "/mnt/hbdebug/cpl/nosvs.on"
 static const char ax_nosvs_fake[] = AX_NOSVS_DEFAULT_NAME;
 
 static int ax_nosvs_str_eq(const ax_io *io, u32 str_ptr, const char *want,
@@ -623,9 +625,9 @@ static int ax_nosvs_scan(const ax_io *io, u32 from, u32 size, u32 buf_addr,
 }
 
 /* Points isSpeechActivatedBySwt()'s marker path at target, a file that exists
- * (the installer writes the first file of the persistency directory into
- * nosvs.on); null or empty: ax_nosvs_fake. A target that is not an absolute
- * path shorter than AX_NOSVS_TAIL is refused (AX_USAGE), nothing written. */
+ * (optional override from nosvs.on's first line; null or empty: ax_nosvs_fake,
+ * which points at nosvs.on itself). A target that is not an absolute path
+ * shorter than AX_NOSVS_TAIL is refused (AX_USAGE), nothing written. */
 static int ax_nosvs(const ax_io *io, u32 base, const char *target) {
   unsigned i;
   u32 text_va = 0, text_sz = 0, image_end, buf, tn;
@@ -695,6 +697,582 @@ static int ax_nosvs(const ax_io *io, u32 base, const char *target) {
     return AX_WRITE;
   }
   io->say(io->ctx, "nosvs: patched marker ptr: slot, buf", slot, buf);
+  return AX_OK;
+}
+
+/* Alpine navigation (apnnav, Asian CICs): in-RAM patch of:
+ *   1) 52.00 Allocate idle (state == 0) branch so foreign 0x58 audio requests
+ *      allocate NAV1 instead of returning MOST Error 0x41 (plus the matching
+ *      case 5/6 init_done/deinit_done state == 0 reply branches on older
+ *      builds whose case 5/6 handler otherwise drops those replies).
+ *   2) Audio channel wrapper (open / write / flush / close) so apnnav opens
+ *      /dev/snd/FABNavi lazily on write, closes it after every prompt flush,
+ *      and retries cleanly after EBUSY instead of holding FABNavi open for the
+ *      lifetime of the process or permanently latching dead.
+ * Pure ELF + signature + literal-pool verification; the physical-RAM alias
+ * write lives in auxsrc.c. */
+enum {
+  AX_APNNAV_UNPATCHED = 1,
+  AX_APNNAV_PATCHED = 2,
+  AX_APNNAV_SIG_OFF = 0x60,
+  AX_APNNAV_SIG_LEN = 136,
+  AX_APNNAV_BR_OFF = 0x70,
+  AX_APNNAV_STUB_OFF = 0xb4,
+  AX_APNNAV_STUB_END = 0xba,
+  AX_APNNAV_GUARD_BACK = 0x4e0,
+  AX_APNNAV_GUARD_LEN = 32,
+  AX_APNNAV_OLD_BACK_A = 0x3e0,
+  AX_APNNAV_OLD_BACK_B = 0x400,
+  AX_APNNAV_LIT_ST_OFF = 0x284,
+  AX_APNNAV_LIT_SUB_OFF = 0x288,
+  AX_APNNAV_LIT_END = 0x28c,
+  AX_APNNAV_AUDIO_DTOR_BACK = 0x20,
+  AX_APNNAV_AUDIO_SPAN = 0x2a0,
+  AX_APNNAV_REGIONS_MAX = 2,
+  AX_APNNAV_REGION_EDITS_MAX = 9,
+  AX_APNNAV_EDIT_MAX = 20
+};
+
+static const unsigned char ax_apnnav_orig_br[2] = {0x66, 0x89};
+static const unsigned char ax_apnnav_new_br[2] = {0x20, 0x89};
+static const unsigned char ax_apnnav_orig_stub[6] = {0x09, 0x00, 0x09,
+                                                     0x00, 0x09, 0x00};
+static const unsigned char ax_apnnav_new_stub[6] = {0x74, 0xd9, 0x10,
+                                                    0xa0, 0x09, 0x00};
+
+/* 136-byte signature at handler + 0x60..+0xe7; rel 0x10..0x11 (+0x70..+0x71)
+ * and rel 0x54..0x59 (+0xb4..+0xb9) are wildcarded during scan and checked
+ * separately against ax_apnnav_orig_* / ax_apnnav_new_*. */
+static const unsigned char ax_apnnav_sig[AX_APNNAV_SIG_LEN] = {
+    /* +60 */ 0x88, 0xd9, 0x92, 0x60, 0x01, 0x88, 0x01, 0x8b, 0x8a, 0xa0, 0x09,
+    0x00, 0x92, 0x63, 0x38, 0x23,
+    /* +70 */ 0x00, 0x00, 0x33, 0x60, 0x01, 0x88, 0x23, 0x8d, 0xe3, 0x67, 0x7f,
+    0xd5, 0x7f, 0xd0, 0x0c, 0x77,
+    /* +80 */ 0x51, 0x69, 0x02, 0xe6, 0x00, 0xe3, 0x60, 0x27, 0xe3, 0x61, 0x0d,
+    0xe4, 0x04, 0x71, 0x42, 0x2e,
+    /* +90 */ 0x01, 0x77, 0x62, 0x1e, 0x30, 0x27, 0xe3, 0x66, 0x91, 0x21, 0x00,
+    0xe4, 0x78, 0xd5, 0x0b, 0x40,
+    /* +a0 */ 0x00, 0xe7, 0x24, 0x7e, 0xe3, 0x6f, 0x26, 0x4f, 0xf6, 0x6e, 0xf6,
+    0x6a, 0xf6, 0x69, 0x0b, 0x00,
+    /* +b0 */ 0xf6, 0x68, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09,
+    0x00, 0x09, 0x00, 0x09, 0x00,
+    /* +c0 */ 0x71, 0xd9, 0x92, 0x60, 0x03, 0x6a, 0xfe, 0x7a, 0xa2, 0x33, 0x29,
+    0x01, 0x09, 0x88, 0x29, 0x02,
+    /* +d0 */ 0x2b, 0x21, 0x18, 0x21, 0x01, 0x8b, 0x73, 0xa0, 0xe3, 0x69, 0x6c,
+    0xd5, 0x52, 0x60, 0x01, 0x88,
+    /* +e0 */ 0x01, 0x8b, 0xed, 0xa0, 0xe3, 0x6a, 0x6a, 0xd2};
+
+/* 32-byte prologue of the newer case 5/6 (init_done/deinit_done) handler at
+ * handler - 0x4e0, which already handles state == 0 replies natively. */
+static const unsigned char ax_apnnav_case56_guard[AX_APNNAV_GUARD_LEN] = {
+    0x86, 0x2f, 0x96, 0x2f, 0x43, 0x69, 0xa6, 0x2f, 0x0c, 0x79, 0xb6,
+    0x2f, 0xc6, 0x2f, 0xe6, 0x2f, 0x22, 0x4f, 0x42, 0x60, 0xd8, 0x7f,
+    0x05, 0x88, 0x62, 0x8d, 0xf3, 0x6e, 0x06, 0x88, 0x0f, 0x89};
+
+/* 48-byte prologue + shared epilogue (+0x00..+0x2f) of the older case 5/6
+ * handler at handler - 0x3e0 or handler - 0x400. */
+static const unsigned char ax_apnnav_c56_old_pro[48] = {
+    0x86, 0x2f, 0x96, 0x2f, 0x43, 0x69, 0xa6, 0x2f, 0x0c, 0x79, 0xb6, 0x2f,
+    0xe6, 0x2f, 0x22, 0x4f, 0x42, 0x60, 0xd8, 0x7f, 0x05, 0x88, 0x63, 0x8d,
+    0xf3, 0x6e, 0x06, 0x88, 0x10, 0x89, 0x28, 0x7e, 0xe3, 0x6f, 0x26, 0x4f,
+    0xf6, 0x6e, 0xf6, 0x6b, 0xf6, 0x6a, 0xf6, 0x69, 0x0b, 0x00, 0xf6, 0x68};
+
+/* Older case 5/6 patch payloads (identical offsets across all older builds). */
+static const unsigned char ax_apnnav_c56_stub_c6[8] = {
+    0x08, 0x20, 0xf4, 0x8b, 0x25, 0xa0, 0x83, 0x6a};
+static const unsigned char ax_apnnav_c56_stub_c5tail[10] = {
+    0xa2, 0x62, 0x28, 0x22, 0x1e, 0x89, 0xec, 0xaf, 0x12, 0x27};
+static const unsigned char ax_apnnav_c56_stub_c5c6[18] = {
+    0x08, 0x20, 0xe4, 0x8b, 0x8d, 0xaf, 0x00, 0xe0, 0x82,
+    0x60, 0x08, 0x20, 0xdf, 0x89, 0x46, 0xaf, 0x92, 0x28};
+static const unsigned char ax_apnnav_c56_orig_b1[2] = {0xd2, 0x8f};
+static const unsigned char ax_apnnav_c56_new_b1[2] = {0xdb, 0x8f};
+static const unsigned char ax_apnnav_c56_orig_b2[2] = {0x92, 0x28};
+static const unsigned char ax_apnnav_c56_new_b2[2] = {0xb5, 0xa0};
+static const unsigned char ax_apnnav_c56_orig_b3[2] = {0x5a, 0x8f};
+static const unsigned char ax_apnnav_c56_new_b3[2] = {0x73, 0x8f};
+static const unsigned char ax_apnnav_c56_orig_b4[2] = {0x12, 0x27};
+static const unsigned char ax_apnnav_c56_new_b4[2] = {0x0f, 0xa0};
+
+/* Audio channel wrapper signatures relative to open_off (dtor at -0x20,
+ * open at +0x00, write at +0x80, flush at +0x100, close at +0x280). */
+static const unsigned char ax_apnnav_aud_dtor[18] = {
+    0xe6, 0x2f, 0x22, 0x4f, 0x03, 0xd4, 0xf3, 0x6e, 0x03,
+    0xd1, 0xe3, 0x6f, 0x26, 0x4f, 0x2b, 0x41, 0xf6, 0x6e};
+static const unsigned char ax_apnnav_aud_open1[8] = {
+    0x86, 0x2f, 0x96, 0x2f, 0xe6, 0x2f, 0x22, 0x4f};
+static const unsigned char ax_apnnav_aud_open2[4] = {0x90, 0x61, 0x18, 0x21};
+static const unsigned char ax_apnnav_aud_open3[26] = {
+    0xf3, 0x6e, 0x82, 0x66, 0xff, 0xe5, 0x68, 0x26, 0x5a, 0x64, 0x48, 0x24,
+    0x29, 0x00, 0xe3, 0x6f, 0x26, 0x4f, 0xf6, 0x6e, 0xf6, 0x69, 0x0b, 0x00,
+    0xf6, 0x68};
+static const unsigned char ax_apnnav_aud_wr1[16] = {
+    0x86, 0x2f, 0x96, 0x2f, 0x43, 0x69, 0xa6, 0x2f,
+    0x53, 0x6a, 0xe6, 0x2f, 0x22, 0x4f, 0x16, 0xd8};
+static const unsigned char ax_apnnav_aud_wr2[6] = {
+    0x18, 0x21, 0x14, 0x8d, 0xf3, 0x6e};
+static const unsigned char ax_apnnav_aud_wr3[8] = {
+    0x0c, 0xd3, 0x0a, 0xd4, 0x0b, 0x43, 0x09, 0x00};
+static const unsigned char ax_apnnav_aud_wr4[8] = {
+    0x01, 0xe2, 0x0b, 0xd4, 0x0b, 0x40, 0x20, 0x28};
+static const unsigned char ax_apnnav_aud_fl1[18] = {
+    0x86, 0x2f, 0x96, 0x2f, 0xa6, 0x2f, 0x01, 0xea, 0xb6,
+    0x2f, 0xc6, 0x2f, 0xd6, 0x2f, 0xe6, 0x2f, 0x22, 0x4f};
+static const unsigned char ax_apnnav_aud_fl2[10] = {
+    0x83, 0x60, 0xff, 0x88, 0x29, 0x01, 0x1b, 0x67, 0x79, 0x2a};
+static const unsigned char ax_apnnav_aud_fl3[20] = {
+    0xe3, 0x6f, 0x26, 0x4f, 0xf6, 0x6e, 0xf6, 0x6d, 0xf6, 0x6c,
+    0xf6, 0x6b, 0xf6, 0x6a, 0xf6, 0x69, 0x0b, 0x00, 0xf6, 0x68};
+static const unsigned char ax_apnnav_aud_cl[16] = {
+    0xe6, 0x2f, 0x00, 0xe0, 0x22, 0x4f, 0xf3, 0x6e,
+    0xe3, 0x6f, 0x26, 0x4f, 0x0b, 0x00, 0xf6, 0x6e};
+
+/* Audio wrapper patch payloads (all PC-relative, identical across all builds):
+ *   +0x2c (16 B): open fast-return-0 + write one-shot atexit guard stub
+ *   +0xae (14 B): write live *handle == 0 check stub
+ *   +0x1f6 (6 B): flush reload r9 = &channel (error path clobbers r9 with
+ *                 snd_strerror) -> bra +0x290
+ *   +0x290 (12 B): flush close-via-dtor + zero handle stub
+ *   Atomic 16-bit flips: +0xc8 (atexit), +0x90 (write), +0x10 (open), +0x1e0
+ *   (flush). */
+static const unsigned char ax_apnnav_aud_stub_open[16] = {
+    0xf8, 0xaf, 0x00, 0xe0, 0x80, 0x61, 0x18, 0x21,
+    0x4d, 0x8b, 0x30, 0xd0, 0x48, 0xa0, 0x09, 0x00};
+static const unsigned char ax_apnnav_aud_stub_wr[14] = {
+    0x0f, 0xd1, 0x12, 0x61, 0x18, 0x21, 0x04,
+    0x8d, 0xf3, 0x6e, 0xee, 0xaf, 0x09, 0x00};
+static const unsigned char ax_apnnav_aud_stub_fl_r9[6] = {
+    0x0b, 0xd9, 0x4a, 0xa0, 0x09, 0x00};
+static const unsigned char ax_apnnav_aud_stub_fl[12] = {
+    0xa6, 0xbe, 0x09, 0x00, 0x00, 0xe1, 0x12, 0x29, 0xa3, 0xaf, 0xa3, 0x60};
+static const unsigned char ax_apnnav_aud_orig_open_br[2] = {0x16, 0x8d};
+static const unsigned char ax_apnnav_aud_new_open_br[2] = {0x0c, 0xa0};
+static const unsigned char ax_apnnav_aud_orig_wr_chk[2] = {0x80, 0x61};
+static const unsigned char ax_apnnav_aud_new_wr_chk[2] = {0x0d, 0xa0};
+static const unsigned char ax_apnnav_aud_orig_wr_atexit[2] = {0x0b, 0xd0};
+static const unsigned char ax_apnnav_aud_new_wr_atexit[2] = {0xb2, 0xaf};
+static const unsigned char ax_apnnav_aud_orig_fl_ret[2] = {0xa3, 0x60};
+static const unsigned char ax_apnnav_aud_new_fl_ret[2] = {0x09, 0xa0};
+
+typedef struct {
+  u32 off; /* file offset inside /usr/bin/apnnav */
+  u32 va;  /* virtual address inside apnnav */
+  u32 len; /* even byte length (<= AX_APNNAV_EDIT_MAX; stage 1 always 2) */
+  unsigned char orig[AX_APNNAV_EDIT_MAX];
+  unsigned char patch[AX_APNNAV_EDIT_MAX];
+  int stage; /* 0 = Stage A (unreachable NOP stub), 1 = Stage B (atomic 16-bit
+                branch flip) */
+} ax_apnnav_edit;
+
+typedef struct {
+  u32 page_off; /* 4 KB-aligned file offset */
+  u32 end_off;  /* 4 KB-aligned end file offset */
+  u32 map_len;  /* end_off - page_off */
+  u32 page_va;  /* target VA of page_off (for SH7785 D-cache color) */
+  int state;    /* AX_APNNAV_UNPATCHED or AX_APNNAV_PATCHED */
+  int n_edits;
+  ax_apnnav_edit edits[AX_APNNAV_REGION_EDITS_MAX];
+} ax_apnnav_region;
+
+typedef struct {
+  u32 text_off;
+  u32 text_va;
+  u32 text_sz;
+  u32 handler_off;
+  u32 handler_va;
+  u32 case56_off; /* 0 on newer builds; old case 5/6 handler file offset else */
+  u32 audio_off;  /* audio wrapper open() file offset */
+  u32 audio_va;   /* audio wrapper open() VA */
+  u32 page_off;   /* region 0 page_off */
+  u32 end_off;    /* region 0 end_off */
+  u32 map_len;    /* region 0 map_len */
+  u32 br_in_page; /* Allocate branch offset within region 0 */
+  u32 stub_in_page; /* Allocate stub offset within region 0 */
+  int state;      /* AX_APNNAV_PATCHED iff all regions patched, else UNPATCHED */
+  int n_regions;
+  ax_apnnav_region regions[AX_APNNAV_REGIONS_MAX];
+} ax_apnnav_plan;
+
+static void ax_apnnav_add_edit(ax_apnnav_region *reg, u32 text_off, u32 text_va,
+                               u32 off, u32 len, const unsigned char *orig,
+                               const unsigned char *patch, int stage) {
+  ax_apnnav_edit *e;
+  u32 k;
+  if (reg->n_edits >= AX_APNNAV_REGION_EDITS_MAX || len > AX_APNNAV_EDIT_MAX)
+    return;
+  e = &reg->edits[reg->n_edits++];
+  e->off = off;
+  e->va = text_va + (off - text_off);
+  e->len = len;
+  if (orig)
+    memcpy(e->orig, orig, len);
+  else {
+    for (k = 0; k + 1u < len; k += 2u) {
+      e->orig[k] = 0x09;
+      e->orig[k + 1u] = 0x00;
+    }
+  }
+  memcpy(e->patch, patch, len);
+  e->stage = stage;
+}
+
+/* Verify every edit in reg against a buffer whose byte 0 corresponds to file
+ * offset base_off (0 for full image, reg->page_off for a mapped page).
+ * Returns AX_APNNAV_UNPATCHED if all edits match orig, AX_APNNAV_PATCHED if
+ * all edits match patch, or 0 if any edit is mixed or unexpected. */
+static int ax_apnnav_region_verify(const unsigned char *buf, u32 base_off,
+                                   const ax_apnnav_region *reg) {
+  int all_orig = 1, all_patch = 1, i;
+  if (!buf || !reg || reg->n_edits <= 0)
+    return 0;
+  for (i = 0; i < reg->n_edits; ++i) {
+    const ax_apnnav_edit *e = &reg->edits[i];
+    const unsigned char *p;
+    if (e->off < base_off)
+      return 0;
+    p = buf + (e->off - base_off);
+    if (memcmp(p, e->orig, e->len) != 0)
+      all_orig = 0;
+    if (memcmp(p, e->patch, e->len) != 0)
+      all_patch = 0;
+  }
+  if (all_orig)
+    return AX_APNNAV_UNPATCHED;
+  if (all_patch)
+    return AX_APNNAV_PATCHED;
+  return 0;
+}
+
+static void ax_apnnav_region_bounds(ax_apnnav_region *reg, u32 text_off,
+                                    u32 text_va) {
+  u32 lo = 0xffffffffu, hi = 0u;
+  int i;
+  for (i = 0; i < reg->n_edits; ++i) {
+    if (reg->edits[i].off < lo)
+      lo = reg->edits[i].off;
+    if (reg->edits[i].off + reg->edits[i].len > hi)
+      hi = reg->edits[i].off + reg->edits[i].len;
+  }
+  reg->page_off = lo & ~0xfffu;
+  reg->end_off = (hi + 0xfffu) & ~0xfffu;
+  reg->map_len = reg->end_off - reg->page_off;
+  reg->page_va = text_va + (reg->page_off - text_off);
+}
+
+/* Check whether c56_off is the older case 5/6 handler whose state == 0 paths
+ * drop Allocate.Result / DeAllocate.Result (checked with patch sites
+ * wildcarded so already-patched images also match). */
+static int ax_apnnav_match_old_c56(const unsigned char *img, u32 c56_off,
+                                   u32 handler_off) {
+  const unsigned char *c;
+  if (handler_off - c56_off < 0x3e0u)
+    return 0;
+  c = img + c56_off;
+  if (memcmp(c, ax_apnnav_c56_old_pro, sizeof ax_apnnav_c56_old_pro))
+    return 0;
+  if (c[0x6e] != 0x03 || c[0x6f] != 0x88)
+    return 0;
+  if (c[0x72] != 0x72 || c[0x73] != 0x2a || c[0x74] != 0x92 || c[0x75] != 0x25)
+    return 0;
+  if (c[0x78] != 0x92 || c[0x79] != 0x22)
+    return 0;
+  if (c[0x7c] != 0xa2 || c[0x7d] != 0x60 || c[0x7e] != 0x03 ||
+      c[0x7f] != 0x88 || c[0x80] != 0xcd || c[0x81] != 0x8b)
+    return 0;
+  if (c[0x11a] != 0xa2 || c[0x11b] != 0x60 || c[0x11e] != 0x01 ||
+      c[0x11f] != 0x88 || c[0x122] != 0x82 || c[0x123] != 0x26)
+    return 0;
+  if (c[0x126] != 0xa2 || c[0x127] != 0x60 || c[0x128] != 0x03 ||
+      c[0x129] != 0x88 || c[0x12a] != 0x55 || c[0x12b] != 0x8b)
+    return 0;
+  if (c[0x174] != 0x62 || c[0x175] != 0x64)
+    return 0;
+  return 1;
+}
+
+/* Locate apnnav's audio channel wrapper (dtor/open/write/flush/close) in
+ * .text, wildcarding the patch sites so already-patched images match too. */
+static int ax_apnnav_find_audio(const unsigned char *img, u32 text_off,
+                                u32 text_va, u32 text_sz, u32 *audio_off_out) {
+  u32 text_end = text_off + text_sz;
+  u32 scan_start, scan_last, o, match = 0, hits = 0;
+  if (text_sz < (u32)(AX_APNNAV_AUDIO_DTOR_BACK + AX_APNNAV_AUDIO_SPAN))
+    return AX_NONE;
+  scan_start = (text_off + (u32)AX_APNNAV_AUDIO_DTOR_BACK + 3u) & ~3u;
+  scan_last = text_end - (u32)AX_APNNAV_AUDIO_SPAN;
+  for (o = scan_start; o <= scan_last; o += 4u) {
+    const unsigned char *p = img + o;
+    u32 open_va, ch0, ch1, ch2, ch3, g1, g2, dt_ptr;
+    if (p[0] != ax_apnnav_aud_open1[0] || p[1] != ax_apnnav_aud_open1[1] ||
+        p[2] != ax_apnnav_aud_open1[2] || p[3] != ax_apnnav_aud_open1[3]) {
+      if (scan_last - o < 4u)
+        break;
+      continue;
+    }
+    if (!memcmp(p, ax_apnnav_aud_open1, sizeof ax_apnnav_aud_open1) &&
+        !memcmp(p + 0x0c, ax_apnnav_aud_open2, sizeof ax_apnnav_aud_open2) &&
+        !memcmp(p + 0x12, ax_apnnav_aud_open3, sizeof ax_apnnav_aud_open3) &&
+        !memcmp(p - AX_APNNAV_AUDIO_DTOR_BACK, ax_apnnav_aud_dtor,
+                sizeof ax_apnnav_aud_dtor) &&
+        !memcmp(p + 0x80, ax_apnnav_aud_wr1, sizeof ax_apnnav_aud_wr1) &&
+        !memcmp(p + 0x92, ax_apnnav_aud_wr2, sizeof ax_apnnav_aud_wr2) &&
+        !memcmp(p + 0xc0, ax_apnnav_aud_wr3, sizeof ax_apnnav_aud_wr3) &&
+        !memcmp(p + 0xca, ax_apnnav_aud_wr4, sizeof ax_apnnav_aud_wr4) &&
+        !memcmp(p + 0x100, ax_apnnav_aud_fl1, sizeof ax_apnnav_aud_fl1) &&
+        p[0x114] == 0x43 && p[0x115] == 0xd9 &&
+        !memcmp(p + 0x1d6, ax_apnnav_aud_fl2, sizeof ax_apnnav_aud_fl2) &&
+        !memcmp(p + 0x1e2, ax_apnnav_aud_fl3, sizeof ax_apnnav_aud_fl3) &&
+        !memcmp(p + 0x280, ax_apnnav_aud_cl, sizeof ax_apnnav_aud_cl)) {
+      open_va = text_va + (o - text_off);
+      ch0 = ax_le(p - 0x0c);
+      ch1 = ax_le(p + 0x6c);
+      ch2 = ax_le(p + 0xec);
+      ch3 = ax_le(p + 0x224);
+      g1 = ax_le(p + 0x68);
+      g2 = ax_le(p + 0xe8);
+      dt_ptr = ax_le(p + 0x78);
+      if (ch0 == ch1 && ch1 == ch2 && ch2 == ch3 && ch0 >= 0x08800000u &&
+          ch0 < 0x10000000u && g1 == g2 && g1 >= 0x08800000u &&
+          g1 < 0x10000000u && dt_ptr == open_va - (u32)AX_APNNAV_AUDIO_DTOR_BACK) {
+        match = o;
+        ++hits;
+      }
+    }
+    if (scan_last - o < 4u)
+      break;
+  }
+  if (hits == 0)
+    return AX_NONE;
+  if (hits > 1)
+    return AX_MANY;
+  *audio_off_out = match;
+  return AX_OK;
+}
+
+/* Locate and verify apnnav's 52.00 Allocate handler (plus case 5/6 on older
+ * builds) and its FABNavi audio channel wrapper in a read-only image of
+ * /usr/bin/apnnav. Returns AX_OK with plan populated, or an AX_* error code
+ * without modifying anything. */
+static int ax_apnnav_find(const unsigned char *img, u32 img_size,
+                          const ax_io *io, ax_apnnav_plan *plan) {
+  u32 phoff, phent, phnum, i;
+  u32 text_off = 0, text_va = 0, text_pa = 0, text_sz = 0, text_end;
+  u32 scan_start, scan_last, h_off, match_off = 0, hits = 0;
+  u32 st, sub, c56_off = 0, audio_off = 0;
+  int have_text = 0, has_new_c56 = 0, rc;
+  ax_apnnav_region *r_most, *r_aud;
+  if (!img || !plan || img_size < 52u)
+    return AX_IMAGE;
+  memset(plan, 0, sizeof *plan);
+  if (memcmp(img, "\177ELF\1\1", 6) || ax_le16(img + 16) != 2u ||
+      ax_le16(img + 18) != 42u) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: bad ELF header: type, machine",
+              ax_le16(img + 16), ax_le16(img + 18));
+    return AX_IMAGE;
+  }
+  phoff = ax_le(img + 28);
+  phent = ax_le16(img + 42);
+  phnum = ax_le16(img + 44);
+  if (phent < 32u || !phnum || phnum > (u32)AX_PHNUM_MAX ||
+      phoff > img_size || phnum > (img_size - phoff) / phent) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: bad ELF program headers: phoff, phnum", phoff,
+              phnum);
+    return AX_IMAGE;
+  }
+  for (i = 0; i < phnum; ++i) {
+    const unsigned char *p = img + phoff + i * phent;
+    if (ax_le(p) != 1u || ax_le(p + 24) != 5u)
+      continue; /* first PT_LOAD with PF_R|PF_X (not writable) */
+    text_off = ax_le(p + 4);
+    text_va = ax_le(p + 8);
+    text_pa = ax_le(p + 12);
+    text_sz = ax_le(p + 16);
+    have_text = 1;
+    break;
+  }
+  if (!have_text || text_sz < 0x800u || text_off > img_size ||
+      text_sz > img_size - text_off || text_va == 0 ||
+      (text_va & 0xfffu) != 0 || text_sz > 0xffffffffu - text_va ||
+      text_pa == 0 || (text_pa & 0xfffu) != 0 || text_pa == text_va) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: invalid .text PT_LOAD: va, pa", text_va,
+              text_pa);
+    return AX_IMAGE;
+  }
+  text_end = text_off + text_sz;
+  scan_start = (text_off + 3u) & ~3u;
+  if (scan_start < text_off || scan_start > text_end ||
+      text_end - scan_start < (u32)(AX_APNNAV_SIG_OFF + AX_APNNAV_SIG_LEN)) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: .text too small for signature: off, sz",
+              text_off, text_sz);
+    return AX_NONE;
+  }
+  scan_last = text_end - (u32)(AX_APNNAV_SIG_OFF + AX_APNNAV_SIG_LEN);
+  for (h_off = scan_start; h_off <= scan_last; h_off += 4u) {
+    const unsigned char *s = img + h_off + AX_APNNAV_SIG_OFF;
+    if (s[0] != ax_apnnav_sig[0] || s[1] != ax_apnnav_sig[1] ||
+        s[2] != ax_apnnav_sig[2] || s[3] != ax_apnnav_sig[3]) {
+      if (scan_last - h_off < 4u)
+        break;
+      continue;
+    }
+    if (!memcmp(s, ax_apnnav_sig, 0x10u) &&
+        !memcmp(s + 0x12u, ax_apnnav_sig + 0x12u, 0x42u) &&
+        !memcmp(s + 0x5au, ax_apnnav_sig + 0x5au, 0x2eu)) {
+      match_off = h_off;
+      ++hits;
+    }
+    if (scan_last - h_off < 4u)
+      break;
+  }
+  if (hits == 0) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: handler signature not found: text_off, text_sz",
+              text_off, text_sz);
+    return AX_NONE;
+  }
+  if (hits > 1) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: multiple handler signatures found: hits, last",
+              hits, match_off);
+    return AX_MANY;
+  }
+  if (match_off >= text_off + (u32)AX_APNNAV_GUARD_BACK &&
+      !memcmp(img + match_off - (u32)AX_APNNAV_GUARD_BACK,
+              ax_apnnav_case56_guard, sizeof ax_apnnav_case56_guard)) {
+    has_new_c56 = 1;
+  } else if (match_off >= text_off + (u32)AX_APNNAV_OLD_BACK_A &&
+             ax_apnnav_match_old_c56(img, match_off - (u32)AX_APNNAV_OLD_BACK_A,
+                                     match_off)) {
+    c56_off = match_off - (u32)AX_APNNAV_OLD_BACK_A;
+  } else if (match_off >= text_off + (u32)AX_APNNAV_OLD_BACK_B &&
+             ax_apnnav_match_old_c56(img, match_off - (u32)AX_APNNAV_OLD_BACK_B,
+                                     match_off)) {
+    c56_off = match_off - (u32)AX_APNNAV_OLD_BACK_B;
+  } else {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: case 5/6 guard mismatch: handler_off, text_off",
+              match_off, text_off);
+    return AX_NONE;
+  }
+  if (text_end - match_off < (u32)AX_APNNAV_LIT_END) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: literal pool past .text end: handler_off, end",
+              match_off, text_end);
+    return AX_NONE;
+  }
+  st = ax_le(img + match_off + AX_APNNAV_LIT_ST_OFF);
+  sub = ax_le(img + match_off + AX_APNNAV_LIT_SUB_OFF);
+  if (st - sub != 4u || sub < 0x08800000u || sub >= 0x10000000u) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: literal pool mismatch: st, sub", st, sub);
+    return AX_NONE;
+  }
+  rc = ax_apnnav_find_audio(img, text_off, text_va, text_sz, &audio_off);
+  if (rc != AX_OK) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: audio wrapper not found: rc, text_sz", (u32)rc,
+              text_sz);
+    return rc;
+  }
+
+  /* Region 0: 52.00 Allocate (+ old case 5/6 when needed). Stage 0 stubs run
+   * first; on old builds, case 5/6 branch flips precede Allocate's flip so
+   * foreign Allocate is never accepted before case 5/6 replies are live. */
+  r_most = &plan->regions[0];
+  ax_apnnav_add_edit(r_most, text_off, text_va,
+                     match_off + (u32)AX_APNNAV_STUB_OFF,
+                     (u32)sizeof ax_apnnav_new_stub, ax_apnnav_orig_stub,
+                     ax_apnnav_new_stub, 0);
+  if (!has_new_c56) {
+    ax_apnnav_add_edit(r_most, text_off, text_va, c56_off + 0x30u,
+                       (u32)sizeof ax_apnnav_c56_stub_c6, 0,
+                       ax_apnnav_c56_stub_c6, 0);
+    ax_apnnav_add_edit(r_most, text_off, text_va, c56_off + 0x194u,
+                       (u32)sizeof ax_apnnav_c56_stub_c5tail, 0,
+                       ax_apnnav_c56_stub_c5tail, 0);
+    ax_apnnav_add_edit(r_most, text_off, text_va, c56_off + 0x20au,
+                       (u32)sizeof ax_apnnav_c56_stub_c5c6, 0,
+                       ax_apnnav_c56_stub_c5c6, 0);
+    ax_apnnav_add_edit(r_most, text_off, text_va, c56_off + 0x76u, 2u,
+                       ax_apnnav_c56_orig_b1, ax_apnnav_c56_new_b1, 1);
+    ax_apnnav_add_edit(r_most, text_off, text_va, c56_off + 0xa4u, 2u,
+                       ax_apnnav_c56_orig_b2, ax_apnnav_c56_new_b2, 1);
+    ax_apnnav_add_edit(r_most, text_off, text_va, c56_off + 0x120u, 2u,
+                       ax_apnnav_c56_orig_b3, ax_apnnav_c56_new_b3, 1);
+    ax_apnnav_add_edit(r_most, text_off, text_va, c56_off + 0x172u, 2u,
+                       ax_apnnav_c56_orig_b4, ax_apnnav_c56_new_b4, 1);
+  }
+  ax_apnnav_add_edit(r_most, text_off, text_va,
+                     match_off + (u32)AX_APNNAV_BR_OFF,
+                     (u32)sizeof ax_apnnav_new_br, ax_apnnav_orig_br,
+                     ax_apnnav_new_br, 1);
+  ax_apnnav_region_bounds(r_most, text_off, text_va);
+  r_most->state = ax_apnnav_region_verify(img, 0, r_most);
+  if (!r_most->state) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: unexpected MOST patch-site bytes: br16, stub01",
+              ax_le16(img + match_off + AX_APNNAV_BR_OFF),
+              ax_le16(img + match_off + AX_APNNAV_STUB_OFF));
+    return AX_CHANGED;
+  }
+
+  /* Region 1: FABNavi audio wrapper (lazy open on write, close on flush,
+   * un-latched EBUSY recovery). Flip order: atexit guard -> write handle check
+   * -> open fast-return-0 -> flush close. */
+  r_aud = &plan->regions[1];
+  ax_apnnav_add_edit(r_aud, text_off, text_va, audio_off + 0x2cu,
+                     (u32)sizeof ax_apnnav_aud_stub_open, 0,
+                     ax_apnnav_aud_stub_open, 0);
+  ax_apnnav_add_edit(r_aud, text_off, text_va, audio_off + 0xaeu,
+                     (u32)sizeof ax_apnnav_aud_stub_wr, 0,
+                     ax_apnnav_aud_stub_wr, 0);
+  ax_apnnav_add_edit(r_aud, text_off, text_va, audio_off + 0x1f6u,
+                     (u32)sizeof ax_apnnav_aud_stub_fl_r9, 0,
+                     ax_apnnav_aud_stub_fl_r9, 0);
+  ax_apnnav_add_edit(r_aud, text_off, text_va, audio_off + 0x290u,
+                     (u32)sizeof ax_apnnav_aud_stub_fl, 0,
+                     ax_apnnav_aud_stub_fl, 0);
+  ax_apnnav_add_edit(r_aud, text_off, text_va, audio_off + 0xc8u, 2u,
+                     ax_apnnav_aud_orig_wr_atexit, ax_apnnav_aud_new_wr_atexit,
+                     1);
+  ax_apnnav_add_edit(r_aud, text_off, text_va, audio_off + 0x90u, 2u,
+                     ax_apnnav_aud_orig_wr_chk, ax_apnnav_aud_new_wr_chk, 1);
+  ax_apnnav_add_edit(r_aud, text_off, text_va, audio_off + 0x10u, 2u,
+                     ax_apnnav_aud_orig_open_br, ax_apnnav_aud_new_open_br, 1);
+  ax_apnnav_add_edit(r_aud, text_off, text_va, audio_off + 0x1e0u, 2u,
+                     ax_apnnav_aud_orig_fl_ret, ax_apnnav_aud_new_fl_ret, 1);
+  ax_apnnav_region_bounds(r_aud, text_off, text_va);
+  r_aud->state = ax_apnnav_region_verify(img, 0, r_aud);
+  if (!r_aud->state) {
+    if (io && io->say)
+      io->say(io->ctx, "apnnav: unexpected audio patch-site bytes: open, flush",
+              ax_le16(img + audio_off + 0x10u),
+              ax_le16(img + audio_off + 0x1e0u));
+    return AX_CHANGED;
+  }
+
+  plan->text_off = text_off;
+  plan->text_va = text_va;
+  plan->text_sz = text_sz;
+  plan->handler_off = match_off;
+  plan->handler_va = text_va + (match_off - text_off);
+  plan->case56_off = c56_off;
+  plan->audio_off = audio_off;
+  plan->audio_va = text_va + (audio_off - text_off);
+  plan->page_off = r_most->page_off;
+  plan->end_off = r_most->end_off;
+  plan->map_len = r_most->map_len;
+  plan->br_in_page = (match_off + (u32)AX_APNNAV_BR_OFF) - r_most->page_off;
+  plan->stub_in_page = (match_off + (u32)AX_APNNAV_STUB_OFF) - r_most->page_off;
+  plan->n_regions = 2;
+  plan->state = (r_most->state == AX_APNNAV_PATCHED &&
+                 r_aud->state == AX_APNNAV_PATCHED)
+                    ? AX_APNNAV_PATCHED
+                    : AX_APNNAV_UNPATCHED;
   return AX_OK;
 }
 #endif

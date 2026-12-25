@@ -46,6 +46,11 @@ void voice_stop(void);
  * connection 0x31 is granted, 0 when it is released. Returns at once. FABSDS
  * is written and the microphone's audio sent only while it is 1. */
 void voice_connection(int on);
+/* CPPlugin (HMI thread, through cicplay_voice_hsct): HighSyncConnectionTable snapshot while 0x31 is active
+ * (logging only). mic_listed: 1 if 0x2e (MOST mic) is listed, 0 if not, -1 if unreadable; mic_state: 0x2e's state
+ * (0 demuted, 1 still muted, -1 n/a); phone_bt: 1 if a BMW phone connection (0x40/0x45/0x90/0x93) is listed, 0 if not,
+ * -1 if unreadable. */
+void voice_hsct_mic(int mic_listed, int mic_state, int phone_bt);
 /* 1 while the phone has the microphone open or voice audio is queued, playing
  * (FABSDS open, closed 0.5 s after the last sample) or was heard in the last
  * 0.5 s on an open stream. Lock-free (the HMI thread polls it). */

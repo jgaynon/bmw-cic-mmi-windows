@@ -5,16 +5,17 @@ turn the iDrive knob to choose **Install both**, **Install CarPlay**, **Install 
 **Close**, and press to confirm. A progress bar follows each plugin's install, then the CIC restarts once.
 
 Under the title the menu shows the stick's version and **CIC Supported** when the CIC's own `codingtool` reads
-`REMOTE_HMI` aktiv (HmiMain loads plugins only then), else **CIC Unsupported** (another value, or no answer from
-`codingtool`). The menu only reads the coding; code the CIC as the main README says.
+`REMOTE_HMI` aktiv (HmiMain loads plugins only then), else **Coding: REMOTE_HMI not aktiv** (another value) or
+**Coding: REMOTE_HMI not read** (no answer from `codingtool`). Either is the coding, not the build: the whole menu is
+still offered. The menu only reads the coding; code the CIC as the main README says.
 
 The menu also checks the running HmiMain against the builds CarPlay supports, the way the plugin does (the build
 profiles in `cpl/src/plugin/iba_profiles.h`, their code fingerprints read from HmiMain). On a build that is not
 among them the menu offers only **Extract FS0** (its flash copy is what adding the build takes, see CarPlay's
 README) and **Close**, under **CIC Unsupported**. A build whose HmiMain does not load `libAppFramework.A.so`
-(B1108-520-0835C, 2008) cannot load any plugin: the same two items, under **CIC Update Required**, and the CIC's
-software has to be updated first. The log (`INSTMENU.TXT`) names the running build as HmiMain carries it
-(`build: HmiMain CIC_L6_..._Release B....-...-.... Build N ...`), whether CarPlay supports it or not.
+(B1008-515-0831B, B1108-520-0835C and B0903-500-0846A, all 2008) cannot load any plugin: the same two items, under
+**CIC Update Required**, and the CIC's software has to be updated first. The log (`INSTMENU.TXT`) names the running
+build as HmiMain carries it (`build: HmiMain CIC_L6_..._Release B....-...-.... Build N ...`), whether CarPlay supports it or not.
 
 A plugin already on the CIC (its `.so` in the flash's `Plugins/` folder; files left on the hard disk alone do not count)
 has **Update CarPlay** or **Update Android Auto** instead (its installer replaces only the files that differ; **Update both** when both are there), and **Uninstall CarPlay** or **Uninstall Android Auto**.
@@ -33,6 +34,10 @@ the CIC; the other plugin stays. Logs not yet on the stick are saved to `UNINSTA
   knob (left -, right +) from 0 to 30 s in steps of 5, and press again to confirm. Writes
   `/mnt/hbdebug/cpl/offdelay.txt` and `CPLSET/offdelay.txt` on the stick, whose copy CarPlay's install puts on the CIC.
   Without the file it is 5 s; 0 disconnects at once.
+- **ASN nav prompts: ON / OFF** (shown when CarPlay is installed or on the stick, on Asian CICs with `/usr/bin/apnnav`
+  or whenever `apnnav.on` is already present) — toggles `/mnt/hbdebug/cpl/apnnav.on` and mirrors it in
+  `CPLSET/apnnav.on` on the stick. Off by default; enables the experimental in-RAM `apnnav` patch for CarPlay
+  navigation prompts on connection `0x58` (see CarPlay's README).
 - **Clear paired phones** (shown when CarPlay is installed) — asks once more (**Back** / **Clear**), then removes
   every phone's CarPlay pairing from `/mnt/hbdebug/cpl/state` and restarts the CIC at once: the Bluetooth link keys
   (the Phones list), the wired pair records (`lockdown/`, with their RSA keys), the phones' AirPlay keys, the CIC's
@@ -59,8 +64,10 @@ sticks.
 Copy the install stick's files to the root of a FAT32 stick. Plug it into the glove box USB port after the CIC has
 fully started.
 
-On a CIC that never links the stick to `/fs/usb0` (it is then only under `/mnt/umass*`), the menu offers CarPlay only:
-Android Auto's installer looks for its files in fixed paths. `INSTALL.TXT` then says `AA_NOT_OFFERED`.
+The scripts use the stick the CIC ran them from (the folder its script launcher passes them), so another stick
+plugged in at the same time is not touched. On a CIC that never links the stick to `/fs/usb0` (it is then only under
+`/mnt/umass*`), or where `/fs/usb0` is another stick, the menu offers CarPlay only: Android Auto's installer looks for
+its files in fixed paths. `INSTALL.TXT` then says `AA_NOT_OFFERED`.
 
 Reports on the stick: `INSTALL.TXT` (the menu's launcher and uninstall), `INSTMENU.TXT` (the menu), `CPLINSTALL.TXT` and
 `AAINSTALL.TXT` (each plugin's installer).

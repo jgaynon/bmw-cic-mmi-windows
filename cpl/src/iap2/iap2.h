@@ -239,9 +239,12 @@ struct iap2_client *iap2_wired_start(struct cp_stream *carkit,
 int iap2_attach_tunnel(struct iap2_client *client, struct cp_stream *tunnel);
 
 /* Sends NMEA text (one or more "$...*hh\r\n" sentences) as 0xFFFB
- * LocationInformation on the tunnel link, or the USB link when wired. Returns
- * 0, or -1 if the phone has not asked for location or the link is down. Any
+ * LocationInformation on the tunnel link, or the USB link when wired: each
+ * sentence in a message of its own (an iPhone was reported to ignore sentences
+ * joined in one message). Returns 0, or -1 if the phone has not asked for
+ * location, a sentence is over IAP2_NMEA_MAX bytes or the link is down. Any
  * thread except an iap2 callback. */
+#define IAP2_NMEA_MAX 160
 int iap2_send_location(struct iap2_client *client, const char *nmea);
 
 /* Drops the Bluetooth link once the tunnel has taken over. Does not wait;

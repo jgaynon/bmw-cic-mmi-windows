@@ -22,9 +22,12 @@
  * T_SUPPORT_* */
 #define T_VERSION "v" IM_VERSION
 #define T_SUPPORT_YES "CIC Supported"  /* codingtool reads REMOTE_HMI aktiv */
-#define T_SUPPORT_NO "CIC Unsupported" /* codingtool reads another value, or CarPlay has no profile for the HmiMain build */
+/* a supported build whose coding is not REMOTE_HMI aktiv: the coding, not the build, so the reader does not take it
+ * for an unsupported build (the whole menu is offered) */
+#define T_SUPPORT_NO "Coding: REMOTE_HMI not aktiv" /* codingtool reads another value */
 #define T_SUPPORT_UNKNOWN                                                      \
-  "CIC Unsupported" /* no codingtool, or an answer it does not give */
+  "Coding: REMOTE_HMI not read" /* no codingtool, or an answer it does not give */
+#define T_SUPPORT_BUILD "CIC Unsupported" /* CarPlay has no profile for the HmiMain build (whatever the coding) */
 #define T_SUPPORT_UPDATE "CIC Update Required" /* the HmiMain build cannot load plugins (no libAppFramework.A.so) */
 #define T_INSTALL_BOTH "Install both"
 #define T_UPDATE_BOTH "Update both" /* both plugins are on the CIC */
@@ -49,6 +52,8 @@
 #define T_DRIVE_RHD "Drive side: RHD" /* right-hand drive */
 #define T_OFF_DELAY_ROW "Disconnect delay: %d s" /* seconds from the car switched off to CarPlay's disconnect */
 #define T_OFF_DELAY_HINT "Left -, right +. Press to confirm" /* under the title while the delay is being set */
+#define T_APNNAV_ON "ASN nav prompts: ON" /* Asian CIC apnnav RAM patch for 0x58 prompts (apnnav.on) */
+#define T_APNNAV_OFF "ASN nav prompts: OFF"
 #define T_EXTRACT_FS0 "Extract FS0" /* also the title of its screen */
 #define T_CLEAR_PAIRING "Clear paired phones" /* with CarPlay on the CIC; also the title of its question */
 
@@ -62,6 +67,7 @@
 #define T_AUTOOPEN "Auto-open"
 #define T_DRIVE "Drive side"
 #define T_OFF_DELAY "Disconnect delay"
+#define T_APNNAV "ASN nav prompts"
 #define T_OFF_DELAY_BAD "Not 0 to 30 s in steps of 5"
 #define T_TOGGLE_FAILED "Toggle failed"
 #define T_PATH_TOO_LONG "Path too long"

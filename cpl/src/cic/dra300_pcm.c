@@ -1078,7 +1078,8 @@ int dra300_pcm_write_unit(struct dra300_pcm *p, const uint8_t *au, size_t len, i
     p->st.bytes_written += len;
     r = DRA300_OK;
     if (p->packs[i] >= p->max_packs) {
-        const uint32_t n = pad ? pad_to_range(p, i) : 0u;
+        /* a buffer of a range or more completes the range it starts in; a shorter one may not, so it ends its own */
+        const uint32_t n = pad || p->fill[i] < DRA300_RANGE ? pad_to_range(p, i) : 0u;
         if (pad_bytes)
             *pad_bytes = n;
         r = submit(p, i);

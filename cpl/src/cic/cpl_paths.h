@@ -38,6 +38,10 @@
 #define CPL_AUXSRC CPL_DIR "/auxsrc"
 #define CPL_AUXSRC_STATE "/dev/shmem/cpl.auxsrc"
 #define CPL_NOSVS_ON CPL_DIR "/nosvs.on"
+/* Experimental opt-in switch (off by default): patch apnnav in RAM for the
+ * current boot so CarPlay navigation prompts on 0x58 are accepted on Asian
+ * CICs. */
+#define CPL_APNNAV_ON CPL_DIR "/apnnav.on"
 /* The echo canceller's filter length in its frames of 8 ms (libsse
  * sse_AECFiltLen, 2..64). libsse's own default is 6 (~48 ms of echo), which is
  * too short for the cabin echo tail on B1107-501-1121A; 16 covers 128 ms. If
@@ -198,8 +202,8 @@
   3000 /* 0x31 wanted this long from a voice-key press sent as Siri, before    \
           the phone opens the mic (typically 0.3..0.8 s after the press) */
 #define CPL_VOICE_ACK_MS                                                       \
-  5000 /* no answer to a 0x31 / 0x80 request by then: taken as granted /       \
-          released */
+  5000 /* no answer to a 0x31 / 0x58 request by then: granted only if the      \
+          connection table lists it; a release: taken as released */
 #define CPL_VOICE_TRIES                                                        \
   3 /* 0x31 refused this many times in one voice episode: given up */
 #define CPL_VOICE_RETRY_MS 3000
@@ -283,7 +287,7 @@
  * buffer (not measured). What iOS does with a non-zero value is not known. */
 #define CPL_MEDIA_LATENCY_US 0
 
-/* Switch: with popups.on (CPLSET on the stick) the HMI menu layer (cid 256) stays, while CarPlay is shown, in the
+/* Switch: with popups.on (CIC messages on the Settings page, or CPLSET on the stick) the HMI menu layer (cid 256) stays, while CarPlay is shown, in the
  * show list, above L1, instead of alpha 0 and the list {CPL_L1_CID_NONE}, so HmiMain's popups show over CarPlay; page
  * 410 is put in TUI full screen meanwhile (cpl_hmi.cpp, fs_request). Read when CarPlay is shown. */
 #define CPL_POPUPS_ON CPL_DIR "/popups.on"
@@ -355,6 +359,24 @@
 #define CICPLAY_IN_LOCATION                                                    \
   9 /* a = latitude, b = longitude, CIC units (2^32 = 360 deg) */
 #define CICPLAY_IN_REQUEST_UI 10 /* a = CPL_UI_* target, b = 0 */
+/* Wireless: calling the phone back over Bluetooth after it left CarPlay (the session waits for it). Taken at once, not
+ * queued; -1 without a session or for another a. b = 0. */
+#define CICPLAY_IN_RECALL 11
+#define CPL_RECALL_HOLD 0  /* the car is being switched off (Clamp R): no call until CPL_RECALL_ALLOW */
+#define CPL_RECALL_ALLOW 1 /* calls allowed again (the state each session starts in) */
+#define CPL_RECALL_NOW 2   /* Connect pressed while waiting: call now, also a phone disconnected by hand */
+
+/* cicplay_last_end(): how the last session ended. Bit CICPLAY_END_WIRELESS: it was a wireless session; the low byte
+ * one of CICPLAY_END_*. Set as the session ends, back to CICPLAY_END_NONE when the next one starts. */
+#define CICPLAY_END_WIRELESS 0x100
+#define CICPLAY_END_NONE 0             /* no session has ended yet */
+#define CICPLAY_END_STOPPED 1          /* asked to stop (CICPLAY_IN_BYEBYE) */
+#define CICPLAY_END_DONGLE_UNPLUGGED 2 /* the Wi-Fi dongle was unplugged */
+#define CICPLAY_END_DONGLE_FAILED 3    /* the Wi-Fi dongle stopped answering, still plugged in */
+#define CICPLAY_END_OPEN_FAILED 4      /* the dongle, its Bluetooth, the wireless start or AirPlay did not start */
+#define CICPLAY_END_NO_AIRPLAY 5       /* the phone did not come to AirPlay within the time */
+#define CICPLAY_END_LINK 6             /* wired: the iPhone was not opened, or its iAP2 did not start or ended */
+#define CICPLAY_END_OTHER 7            /* anything else */
 
 #define CPL_UI_MAPS 0 /* requestUI url="maps:" (CarPlay Maps / navigation) */
 #define CPL_UI_NOW_PLAYING                                                     \
@@ -383,6 +405,11 @@
 #define CPL_LOC_HAS_HDOP (1u << 3) /* hdop_x10: HDOP * 10 (e.g. 12 -> 1.2) */
 #define CPL_LOC_HAS_UTC                                                        \
   (1u << 4) /* year/month/day/hour/minute/second (GPS UTC) */
+#define CPL_LOC_REPEAT                                                         \
+  (1u << 5) /* sent only when it changes: libcicplay repeats it while stopped */
+#define CPL_LOC_ALIGN                                                          \
+  (1u << 6) /* the Asian navigation's: libcicplay aligns it to the GPS         \
+               receiver's before use (nav_align.h) */
 
 struct cpl_location {
   int lat;

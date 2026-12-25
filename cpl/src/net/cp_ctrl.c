@@ -24,6 +24,7 @@
 #define ASK_MAX 12
 #define CONNECT_TIMEOUT_MS 2000
 #define ANSWER_TIMEOUT_MS 4000
+#define CP_CTRL_UNPUBLISHED 6   /* questions (about 23 s after the join) before cfg.unpublished */
 
 struct cp_ctrl {
     struct cp_ctrl_cfg cfg;
@@ -160,9 +161,12 @@ static void *ctrl_main(void *arg)
             if (now >= next_browse) {
                 next_browse = now + browse_every;
                 browse_every = browse_every * 2 > BROWSE_MAX_MS ? BROWSE_MAX_MS : browse_every * 2;
-                if (++browses == 6)
+                if (++browses == CP_CTRL_UNPUBLISHED) {
                     LOGW(TAG, "the iPhone does not publish _carplay-ctrl._tcp (asked %u times, address %s)", browses,
                          addressed ? "given" : "not given");
+                    if (c->cfg.unpublished)
+                        c->cfg.unpublished(c->cfg.user);
+                }
                 c->cfg.browse(c->cfg.user);
             }
             continue;

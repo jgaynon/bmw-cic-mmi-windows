@@ -64,9 +64,12 @@ static unsigned g_burst_p, g_burst_d;
  * there is no audio output PTS to rebase ref on, and leaving bit 8 clear would let Repeat hold early pictures on
  * vdd's pool frames against a drifting ref. (Skip itself is already NOP'd by dspload.) */
 #define DBG_OPT 1u
-/* Each DSP session opens at debug level 100 and drops it once the A/V clock runs: DSP 2356132 prints
- * "AVPipeReady"/"StartRefClk" only at level 100, and without seeing the clock start every PTS is misaligned against
- * the DSP's reference clock. */
+/* A DSP session opens at dbglvl, so the DSP does not send its debug lines while it takes the first stream packet; the
+ * A/V clock start comes from the TIME_START message (time_msg), which does not depend on the level. After a session
+ * whose clock did not start, the next ones open at DBG_OPEN_RETRY, the level at which every DSP image also prints
+ * "AVPipeReady"/"StartRefClk". */
+#define DBG_OPEN_RETRY 100u
+static unsigned g_vo_noclock;       /* DSP sessions whose clock did not start (process lifetime) */
 /* "vlate=N" (ms, 1..1000): stamp each picture N ms BEFORE its arrival on the DSP clock, so it is treated as late and
  * displayed immediately rather than held. avSync holds early frames until ref reaches their PTS, whereas late frames
  * are displayed right away (late-frame skipping is NOP'd by dspload; frames more than 3 s late trigger SyncOff).
@@ -403,12 +406,12 @@ static void clock_seen_check(void)        /* logger thread: a clock set without 
  * - Each ref sample gives host time of ref 0: start = host(line) - ref/45 kHz. The first sample locks the clock;
  *   later samples slew g_clk_us toward it (a quarter of the difference, clamped to 50 ms per 100 ms, ignoring deltas
  *   under 10 ms) so timestamps keep following ref if it drifts.
- * - Before the first ref sample: StartRefClk/AVPipeReady (start = its time) or, for the initial clock only before any
- *   video PTS exists, EVT_TIME_UPDATE (start = its time - n/45 kHz). */
+ * - Before the first ref sample: the TIME_START message (time_msg), StartRefClk/AVPipeReady (start = its time) or, for
+ *   the initial clock only before any video PTS exists, EVT_TIME_UPDATE (start = its time - n/45 kHz). */
 static int64_t g_dsp_off;                     /* host us - DSP us, smallest seen; 0 = none yet (live.inc resets it per session) */
 static int64_t g_clk_dsp;                     /* clock start (ref 0) in DSP us, last estimate */
 static volatile int g_clk_tu;                 /* the clock start is known from the DSP's lines in this DSP session */
-static uint64_t g_clk_tu_at;                  /* live.inc leaves level 100 1 s after this */
+static uint64_t g_clk_tu_at;                  /* live.inc leaves the opening debug level 1 s after this */
 static uint64_t g_dsp_off_at;                 /* host us when g_dsp_off was last lowered */
 static int64_t g_dsp_wrap, g_dsp_last;        /* DSP seconds field wrap (+1000 s) and the last DSP time seen */
 static unsigned g_ref_n;                      /* ref samples this session; 0 = not locked to ref yet */
@@ -438,7 +441,7 @@ static void clock_set(int64_t host_us, const char *why, unsigned long v)
 }
 static void clock_known(uint64_t now)
 {
-    /* live.inc drops level 100 at g_clk_tu_at + 1 s; clamp g_clk_tu_at to at most 2 s after clock start */
+    /* live.inc leaves the opening debug level at g_clk_tu_at + 1 s; clamp g_clk_tu_at to at most 2 s after clock start */
     if (g_clk_tu) return;
     g_clk_tu_at = now;
     if (g_clk && g_clk_us + 2000000u < now) g_clk_tu_at = g_clk_us + 2000000u;
@@ -946,7 +949,8 @@ static void cb_report(uint64_t now)   /* main loop, every 5 s */
 }
 static void cb_first_idr(uint64_t now) { pthread_mutex_lock(&g_clkmu); if (!g_cb.idr_us) g_cb.idr_us = now; pthread_mutex_unlock(&g_clkmu); }
 /* 0xe7 type 1 carries a kind at +24 (status_send_time_msg 0x81f0c8a8): 1 TIME_UPDATE (PTS on display),
- * 2 TIME_START, 4 TIME_CHANGE (new clock base). */
+ * 2 TIME_START (the A/V clock starts at this base: the clock until the clock block or a ref line has it), 4 TIME_CHANGE
+ * (new clock base). */
 static void time_msg(const unsigned char *b, unsigned n, uint64_t t)
 {
     uint32_t kind = 1, v = 0;
@@ -961,6 +965,11 @@ static void time_msg(const unsigned char *b, unsigned n, uint64_t t)
                      (unsigned)v, (unsigned)(v / 45u), (unsigned)bp);
         else lg("DSP %s base=%u (%u ms); clock block: no base", kind == 2 ? "TIME_START" : "TIME_CHANGE",
                 (unsigned)v, (unsigned)(v / 45u));
+        if (kind == 2 && n >= 24) {
+            pthread_mutex_lock(&g_clkmu);
+            if (!g_clk) clock_set((int64_t)t - (int64_t)((uint64_t)v * 1000u / 45u), "from TIME_START", v);
+            pthread_mutex_unlock(&g_clkmu);
+        }
         return;
     }
     lg("DSP time message kind %u value %u (unknown kind, not used)", (unsigned)kind, (unsigned)v);
@@ -1058,7 +1067,7 @@ static int cmd_u32(const char *name, unsigned id, uint32_t v) { return send_cmd(
 
 static int dsp_open(void)
 {
-    int rc; unsigned char lvl[4] = {100, DBG_OPT, 0, 0};   /* level 100 until the DSP clock starts */
+    int rc; unsigned char lvl[4] = {(unsigned char)(g_vo_noclock ? DBG_OPEN_RETRY : g_dbglvl), DBG_OPT, 0, 0};
     rc = dspipc_create("/dev/dspipc/dm642.0/", &d.h); lg("dspipc_create rc=%d h=%p", rc, d.h); if (rc) return -1;
     rc = dspipc_alloc(d.h, 0x840c, &d.mem); lg("dspipc_alloc rc=%d ptr=%p id=%d", rc, (void *)d.mem.ptr, d.mem.id); if (rc) return -1;
     d.have_mem = 1; memset(d.mem.ptr, 0xff, 0x840c);

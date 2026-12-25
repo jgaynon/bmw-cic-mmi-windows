@@ -26,6 +26,7 @@ typedef struct {
     const char *codingtool_path; /* e.g. "/opt/bin/codingtool" */
     const char *cpl_dir;         /* e.g. "/mnt/hbdebug/cpl" */
     const char *stick_cplset;    /* e.g. "/fs/usb0/CPLSET" */
+    const char *apnnav_path;     /* e.g. "/usr/bin/apnnav" (present on Asian CICs) */
     FILE *(*popen_fn)(const char *cmd, const char *mode);
     int (*pclose_fn)(FILE *f);
     void (*log_fn)(void *ctx, const char *msg);
@@ -37,6 +38,8 @@ typedef struct {
     int autoopen_on; /* neither autostart.off nor autostart.run there (the stick: no autostart.off) */
     int rhd;         /* drive.txt there and reads 1 (CarPlay tells the phone right-hand drive); else LHD */
     int off_delay;   /* offdelay.txt: seconds from the car switched off to CarPlay's disconnect (IM_OFF_DELAY_*) */
+    int has_apnnav;  /* apnnav_path exists on this CIC (Asian CIC with Alpine navigation) */
+    int apnnav_on;   /* apnnav.on there (experimental opt-in RAM patch for 0x58 prompts) */
 } im_cpl_info;
 
 /* CarPlay's disconnect delay after the car is switched off (offdelay.txt, read by CarPlay at each Connect): whole
@@ -58,8 +61,9 @@ static void im_cic_log(const im_cic_env *env, const char *fmt, ...) {
 
 /* ---- REMOTE_HMI, as codingtool reads it ---- */
 
-/* IM_SUPPORT_UPDATE: the HmiMain build cannot load plugins at all (set by the menu, not codingtool). */
-enum { IM_SUPPORT_UNKNOWN = -1, IM_SUPPORT_NO = 0, IM_SUPPORT_YES = 1, IM_SUPPORT_UPDATE = 2 };
+/* Set by the menu from the HmiMain build, not codingtool: IM_SUPPORT_UPDATE, the build cannot load plugins at all;
+ * IM_SUPPORT_BUILD, CarPlay has no profile for it. */
+enum { IM_SUPPORT_UNKNOWN = -1, IM_SUPPORT_NO = 0, IM_SUPPORT_YES = 1, IM_SUPPORT_UPDATE = 2, IM_SUPPORT_BUILD = 3 };
 
 /* IM_SUPPORT_YES when codingtool reads REMOTE_HMI aktiv, IM_SUPPORT_NO when it reads another value, IM_SUPPORT_UNKNOWN
  * when there is no codingtool or its answer is not the one line it prints ("codingtool set  gHMI fREMOTE_HMI vAKTIV
@@ -103,6 +107,7 @@ static const char *im_support_text(int support) {
     return support == IM_SUPPORT_YES      ? T_SUPPORT_YES
            : support == IM_SUPPORT_NO     ? T_SUPPORT_NO
            : support == IM_SUPPORT_UPDATE ? T_SUPPORT_UPDATE
+           : support == IM_SUPPORT_BUILD  ? T_SUPPORT_BUILD
                                           : T_SUPPORT_UNKNOWN;
 }
 
@@ -157,6 +162,8 @@ static void im_cpl_read_info(const im_cic_env *env, im_cpl_info *info) {
     dir = info->on_cic ? env->cpl_dir : env->stick_cplset;
     info->rhd = im_drive_rhd(dir);
     info->off_delay = im_off_delay(dir);
+    info->has_apnnav = env->apnnav_path && access(env->apnnav_path, F_OK) == 0;
+    info->apnnav_on = im_file_there(dir, "apnnav.on");
     /* autostart.run: CarPlay's mark of an automatic start under way, on the CIC only */
     info->autoopen_on = !im_file_there(dir, "autostart.off") && !(info->on_cic && im_file_there(dir, "autostart.run"));
 }
@@ -408,6 +415,79 @@ static int im_autoopen_toggle(const im_cic_env *env, int *new_state,
     return 0;
 }
 
+/* Toggle the experimental Asian CIC apnnav RAM patch switch (/mnt/hbdebug/cpl/apnnav.on) and mirror it in
+ * <stick>/CPLSET/apnnav.on so a later CarPlay install keeps the chosen state. CarPlay not on the CIC yet: the
+ * stick's CPLSET/apnnav.on alone. Returns 0 on success (*new_state = 1 for ON, 0 for OFF), -1 on error. */
+static int im_apnnav_toggle(const im_cic_env *env, int *new_state,
+                            const char **err_code, const char **err_why) {
+    static char why[96];
+    char cic_on[256], stick_on[256];
+    int currently_on;
+
+    *err_code = "";
+    *err_why = "";
+    if (!im_cpl_on_cic(env)) {
+        currently_on = im_file_there(env->stick_cplset, "apnnav.on");
+        if (im_cplset_set(env, "apnnav.on", !currently_on, "instmenu.apnnav.write_failed",
+                          "instmenu.apnnav.remove_failed", err_code, err_why) != 0)
+            return -1;
+        *new_state = !currently_on;
+        return 0;
+    }
+    if (snprintf(cic_on, sizeof cic_on, "%s/apnnav.on", env->cpl_dir) >= (int)sizeof cic_on ||
+        snprintf(stick_on, sizeof stick_on, "%s/apnnav.on", env->stick_cplset) >= (int)sizeof stick_on) {
+        *err_code = "instmenu.apnnav.write_failed";
+        *err_why = T_PATH_TOO_LONG;
+        return -1;
+    }
+    currently_on = (access(cic_on, F_OK) == 0);
+    if (!currently_on) {
+        if (im_cic_touch_file(cic_on) != 0) {
+            im_cic_log(env, "apnnav.on: create %s failed errno %d", cic_on, errno);
+            *err_code = "instmenu.apnnav.write_failed";
+            snprintf(why, sizeof why, T_CREATE_ON_CIC, "apnnav.on");
+            *err_why = why;
+            return -1;
+        }
+        if (mkdir(env->stick_cplset, 0777) != 0 && errno != EEXIST) {
+            im_cic_log(env, "apnnav.on: mkdir %s failed errno %d", env->stick_cplset, errno);
+            unlink(cic_on);
+            *err_code = "instmenu.apnnav.write_failed";
+            *err_why = T_NO_CPLSET;
+            return -1;
+        }
+        if (im_cic_touch_file(stick_on) != 0) {
+            im_cic_log(env, "apnnav.on: create %s failed errno %d", stick_on, errno);
+            unlink(cic_on);
+            *err_code = "instmenu.apnnav.write_failed";
+            snprintf(why, sizeof why, T_CREATE_ON_STICK, "apnnav.on");
+            *err_why = why;
+            return -1;
+        }
+        *new_state = 1;
+        im_cic_log(env, "apnnav.on: ON (%s and %s)", cic_on, stick_on);
+    } else {
+        if (unlink(cic_on) != 0 && errno != ENOENT) {
+            im_cic_log(env, "apnnav.on: unlink %s failed errno %d", cic_on, errno);
+            *err_code = "instmenu.apnnav.remove_failed";
+            snprintf(why, sizeof why, T_REMOVE_ON_CIC, "apnnav.on");
+            *err_why = why;
+            return -1;
+        }
+        if (unlink(stick_on) != 0 && errno != ENOENT) {
+            im_cic_log(env, "apnnav.on: unlink %s failed errno %d", stick_on, errno);
+            im_cic_touch_file(cic_on);
+            *err_code = "instmenu.apnnav.remove_failed";
+            snprintf(why, sizeof why, T_REMOVE_ON_STICK, "apnnav.on");
+            *err_why = why;
+            return -1;
+        }
+        *new_state = 0;
+        im_cic_log(env, "apnnav.on: OFF (removed %s and %s)", cic_on, stick_on);
+    }
+    return 0;
+}
+
 /* ---- CarPlay's paired phones ---- */
 
 /* What Clear paired phones removes from CarPlay's state folder (<cpl_dir>/state), each with the ".new" it is written
@@ -420,14 +500,15 @@ static const char *const kImPairFiles[] = {"bt_bonds.txt", "airplay-pairings", "
 #define IM_PAIR_FILES (int)(sizeof kImPairFiles / sizeof kImPairFiles[0])
 #define IM_PAIR_WIRED_DIR "lockdown" /* wired pairing: the CIC's SystemBUID and a pair record (RSA keys) per phone */
 
-/* Removes path when it is there: 1 removed, 0 not there, -1 (errno) still there. */
-static int im_remove_file(const im_cic_env *env, const char *path) {
+/* Removes path when it is there: 1 removed, 0 not there, -1 (errno) still there. The log says shown, not path: a
+ * pair record in IM_PAIR_WIRED_DIR is named after its phone's UDID, which stays out of the log. */
+static int im_remove_file(const im_cic_env *env, const char *path, const char *shown) {
     if (unlink(path) == 0) {
-        im_cic_log(env, "pairing: removed %s", path);
+        im_cic_log(env, "pairing: removed %s", shown);
         return 1;
     }
     if (errno == ENOENT) return 0;
-    im_cic_log(env, "pairing: unlink %s failed errno %d", path, errno);
+    im_cic_log(env, "pairing: unlink %s failed errno %d", shown, errno);
     return -1;
 }
 
@@ -451,7 +532,7 @@ static int im_pairing_clear(const im_cic_env *env, int *removed_out, const char 
     for (i = 0; i < IM_PAIR_FILES; i++)
         for (k = 0; k < 2; k++) {
             snprintf(path, sizeof path, "%s/%s%s", state, kImPairFiles[i], k ? ".new" : "");
-            if ((rc = im_remove_file(env, path)) > 0) removed++;
+            if ((rc = im_remove_file(env, path, path)) > 0) removed++;
             else if (rc < 0 && !left++) {
                 snprintf(why, sizeof why, T_REMOVE_ON_CIC, kImPairFiles[i]);
                 *err_why = why;
@@ -463,7 +544,9 @@ static int im_pairing_clear(const im_cic_env *env, int *removed_out, const char 
         while ((de = readdir(d))) {
             if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
             snprintf(f, sizeof f, "%s/%s", path, de->d_name);
-            if ((rc = im_remove_file(env, f)) > 0) removed++;
+            if ((rc = im_remove_file(env, f, strcmp(de->d_name, "SystemBUID") ? "a phone's pair record in " IM_PAIR_WIRED_DIR "/"
+                                                                                : IM_PAIR_WIRED_DIR "/SystemBUID")) > 0)
+                removed++;
             else if (rc < 0 && !left++) {
                 snprintf(why, sizeof why, T_REMOVE_ON_CIC, IM_PAIR_WIRED_DIR "/");
                 *err_why = why;
