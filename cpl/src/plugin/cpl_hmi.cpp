@@ -4589,9 +4589,9 @@ static void src_back_job() {
  * In full screen HmiMain hands MENU to the page too, so it does what buttons.txt says.
  * B1103 has the class with one virtual less before all of these: every entry is one word lower (fs_lookup). Where
  * HmiMain has no CPeerL6ToolTUIBackground (CIC_L6_1009 / B1009 and older), its terminalUI background is the plain
- * CPeerL6ToolBackground with no side-panel pictures: full screen is asked for there without any hook. On B1009 the
- * build profile and that class's vtable are still checked before going without hooks; other older builds use the
- * same no-panel path. */
+ * CPeerL6ToolBackground with no side-panel pictures: full screen is asked for there without any hook (1019C and
+ * 0947B paint with the base class's method; 0920E was not looked at). On B1009 the build profile and that class's
+ * vtable are still checked before going without hooks; other older builds use the same no-panel path. */
 enum { FS_PAGE = 410, TUI_PROP_FULLSCREEN = 13, FS_SIZE_SLOT = 25, FS_BMP_ALPHA = 9, FS_TOP2 = 61 };
 enum { FS_LAYOUT, FS_FREE, FS_LOAD, FS_ALPHA, FS_PAINT, FS_SLOTS };
 /* [0] the primary part, [1] the second base's; from the vtable symbol (offset-to-top and typeinfo first) */
@@ -4806,6 +4806,8 @@ static void fs_unhook() {
     }
     g_fs.plain = 0;
     g_fs.looked = 0;
+    g_fs.on = 0;
+    g_fs.hidden = 0;
 }
 static void fs_request(int on) {
     if (!g_app) return;
@@ -4821,6 +4823,7 @@ static void fs_request(int on) {
 static void fs_off() { if (g_fs.on) fs_request(0); }
 /* Only with a session: without one page 410 is the plugin's own page and needs its frame (and MENU alone would leave). */
 static void fs_visible(int vis) {
+    if (!g_app) return;
     if (vis == 1 && !g_fs.on && g_cp_polling && popups_on()) fs_request(1);
     else if (vis == 0 && g_fs.on) fs_request(0);
 }
