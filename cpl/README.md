@@ -152,13 +152,13 @@ fills the whole screen. Off by default.
 To turn it on, tick **CIC messages** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty file
 `popups.on` in `CPLSET/` on the stick before installing.
 
-On builds whose HmiMain has no `CPeerL6ToolTUIBackground` (the CIC_L6_1009 builds, such as `B1009-500-...`, and
-older ones), the terminalUI background has no side-panel pictures, so full screen is asked for without hooking
-anything; the no-hook path has not been tried in a car yet. Where that class exists, the plugin checks its vtable
-before hooking it; if the entries are not as expected, it hooks nothing and `popups.on` does nothing (the hooked
-path was tried in a car on B1107-501-1121A). On CIC_L6_1009 (`B1009-500-...`) the old background class's profile
-and vtable are checked too, and `popups.on` does nothing if they do not match. Off, none of this runs and nothing of
-HmiMain is hooked.
+Where HmiMain has no `CPeerL6ToolTUIBackground` (B1009 and older), there are no side panels to hide, so full screen
+is asked for without hooking anything; this has not been tried in a car yet. On B1009-500-1019C the older background
+class is checked first, and `popups.on` does nothing if it is not as expected; on other B1009 builds a difference is
+only logged. Where the class exists, its vtable is checked before it is hooked (tried in a car on B1107-501-1121A).
+If that check fails, nothing is hooked and CarPlay runs as without `popups.on`. In both cases where it does nothing,
+`plugin.log` says `no popups over CarPlay` and the **CIC messages** tick stays on, because it shows the saved
+setting. Off, none of this runs and nothing of HmiMain is hooked.
 
 ## Languages
 

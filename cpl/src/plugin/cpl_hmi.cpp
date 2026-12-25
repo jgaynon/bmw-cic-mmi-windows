@@ -4590,8 +4590,9 @@ static void src_back_job() {
  * B1103 has the class with one virtual less before all of these: every entry is one word lower (fs_lookup). Where
  * HmiMain has no CPeerL6ToolTUIBackground (CIC_L6_1009 / B1009 and older), its terminalUI background is the plain
  * CPeerL6ToolBackground with no side-panel pictures: full screen is asked for there without any hook (1019C and
- * 0947B paint with the base class's method; 0920E was not looked at). On B1009 the build profile and that class's
- * vtable are still checked before going without hooks; other older builds use the same no-panel path. */
+ * 0947B paint with the base class's method; 0920E was not looked at). On B1009 the old background's vtable is
+ * checked against the 1019C layout for appearance, not memory safety; on 1019C a mismatch keeps popups off, on
+ * other B1009 builds it is only logged. Other older builds use the same no-panel path. */
 enum { FS_PAGE = 410, TUI_PROP_FULLSCREEN = 13, FS_SIZE_SLOT = 25, FS_BMP_ALPHA = 9, FS_TOP2 = 61 };
 enum { FS_LAYOUT, FS_FREE, FS_LOAD, FS_ALPHA, FS_PAINT, FS_SLOTS };
 /* [0] the primary part, [1] the second base's; from the vtable symbol (offset-to-top and typeinfo first) */
@@ -4707,19 +4708,18 @@ static unsigned long fs_thunk_target(unsigned long t, long top, unsigned long go
     unsigned long a = t + 2;
     return got + *(const unsigned long*)((a & ~3UL) + 4 + (h[1] & 0xff) * 4);
 }
-static int fs_b1009_profile() {
-    static const char kBuild[] = "B1009-500-";
+static int fs_profile_is(const char* prefix) {
     const IbaProfile* p = iba_profile_select();
-    if (!p || !p->name) return 0;
-    for (int i = 0; kBuild[i]; ++i)
-        if (p->name[i] != kBuild[i]) return 0;
+    if (!p || !p->name || !prefix) return 0;
+    for (int i = 0; prefix[i]; ++i)
+        if (p->name[i] != prefix[i]) return 0;
     return 1;
 }
 /* B1009 HmiMain predates CPeerL6ToolTUIBackground: its terminalUI background is the older CPeerL6ToolBackground, a
- * CPeerL6TableBackground with no side-panel pictures, so full screen draws none and there is nothing to hook. Check
- * both the build profile and that old class's vtable before going without hooks. B1009's entries are one word lower
- * than B1107's: the object size is 24, layout 25, free 26, load 27, alpha 30 and paint 41, and paint plus the other
- * checked entries match CPeerL6TableBackground. */
+ * CPeerL6TableBackground with no side-panel pictures, so full screen draws none and there is nothing to hook. The
+ * layout was read from 1019C: object size 24, layout 25, free 26, load 27, alpha 30 and paint 41, and paint plus
+ * the other checked entries match CPeerL6TableBackground. This is evidence about appearance, not memory safety; a
+ * mismatch keeps popups off on 1019C and is only logged on other B1009 builds. */
 static int fs_b1009_bg(unsigned long* base, void* self) {
     if (!base) return 0;
     unsigned long* tab = (unsigned long*)dlsym(self, "_ZTV22CPeerL6TableBackground");
@@ -4745,14 +4745,12 @@ static void fs_lookup() {
     unsigned long* base = (unsigned long*)dlsym(self, "_ZTV21CPeerL6ToolBackground");
     unsigned long* bmp = (unsigned long*)dlsym(self, "_ZTV10CGfxBitmap");
     if (!tui) {
-        if (fs_b1009_profile()) {
-            if (!fs_b1009_bg(base, self)) {
-                clog("popups.on: the B1009 background class's vtable is not as expected: no popups over CarPlay");
+        if (fs_profile_is("B1009-500-") && !fs_b1009_bg(base, self)) {
+            if (fs_profile_is("B1009-500-1019C")) {
+                clog("popups.on: the 1019C background class's vtable is not as expected: no popups over CarPlay");
                 return;
             }
-            g_fs.plain = 1;
-            clog("popups.on: B1009 has no TUI side-panel background: full screen needs no hook");
-            return;
+            clog("popups.on: this B1009's background vtable differs from 1019C's: full screen asked for anyway");
         }
         g_fs.plain = 1;
         clog("popups.on: no TUI background class in this HmiMain (B1009 and older): no side panels to hide");
